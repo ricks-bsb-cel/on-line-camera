@@ -1,0 +1,82 @@
+package br.onlinecamera
+
+import android.app.Application
+import android.content.Context
+import android.util.Log
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        // Guarda a última falha para o relatório; sem isso, o motivo se perderia ao fechar.
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                getSharedPreferences("crash", MODE_PRIVATE).edit()
+                    .putString("last", Date().toString() + "\n" + Log.getStackTraceString(e).take(6000)).commit()
+            }
+            previous?.uncaughtException(t, e)
+        }
+        studio = Studio(this)
+    }
+
+    companion object {
+        lateinit var studio: Studio
+            private set
+    }
+}
+
+/** Registro curto em memória, usado no relatório. Nunca recebe a chave nem o link. */
+object Journal {
+    private val lines = ArrayDeque<String>()
+    private val clock = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    @Synchronized fun add(text: String) {
+        Log.i("OnlineCamera", text)
+        lines.addLast("${clock.format(Date())} $text")
+        while (lines.size > 250) lines.removeFirst()
+    }
+
+    @Synchronized fun dump() = lines.joinToString("\n")
+}
+
+class Prefs(context: Context) {
+    private val p = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var server: String
+        get() = p.getString("server", "")!!
+        set(v) = p.edit().putString("server", normalize(v)).apply()
+    var key: String
+        get() = p.getString("key", "")!!
+        set(v) = p.edit().putString("key", v.trim()).apply()
+    /** Linhas de vídeo enviadas: 720 ou 1080. */
+    var lines: Int
+        get() = p.getInt("lines", 720)
+        set(v) = p.edit().putInt("lines", v).apply()
+    /** Modo de captura fixado pelo usuário; nulo = automático. */
+    var mode: String?
+        get() = p.getString("mode", null)
+        set(v) = p.edit().putString("mode", v).apply()
+    var cameraAudio: Boolean
+        get() = p.getBoolean("cameraAudio", false)
+        set(v) = p.edit().putBoolean("cameraAudio", v).apply()
+
+    val configured get() = server.isNotEmpty() && key.isNotEmpty()
+
+    companion object {
+        /** Aceita o endereço com ou sem https:// e descarta qualquer caminho colado junto. */
+        fun normalize(raw: String): String {
+            val host = raw.trim().substringAfter("://").substringBefore('/').substringBefore('?').trim()
+            return if (host.isEmpty()) "" else "https://${host.lowercase()}"
+        }
+
+        fun newKey(): String {
+            val abc = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            val rnd = SecureRandom()
+            return String(CharArray(32) { abc[rnd.nextInt(abc.length)] })
+        }
+    }
+}

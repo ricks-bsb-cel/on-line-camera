@@ -1,0 +1,252 @@
+const $ = (id) => document.getElementById(id);
+const token = location.pathname.match(/^\/v\/([\w-]+)$/)?.[1];
+const video = $("video");
+
+let ws, pc, iceServers = [];
+let name = "", myId = "";
+let live = false, ended = false;
+let round = 0;            // identifica a assinatura atual; respostas antigas são ignoradas
+let wsDelay = 1000, subDelay = 2000, subTimer, wsTimer, pongAt = 0;
+
+// ---------- Telas ----------
+
+function closeGate(title, text) {
+  ended = true;
+  clearTimeout(wsTimer);
+  clearTimeout(subTimer);
+  dropPeer();
+  $("room").hidden = true;
+  $("gate").hidden = false;
+  $("join-fields").hidden = true;
+  $("gate-title").textContent = title;
+  $("gate-text").textContent = text;
+}
+
+function cover(title, text = "") {
+  $("cover").hidden = !title;
+  $("cover-title").textContent = title ?? "";
+  $("cover-text").textContent = text;
+  $("badge").hidden = !!title;
+}
+
+const waiting = () => cover("Aguardando a transmissão", "O vídeo aparece aqui assim que ela começar.");
+
+function addLine(cls, who, text) {
+  const list = $("messages");
+  const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  const li = document.createElement("li");
+  li.className = cls;
+  if (who) {
+    const b = document.createElement("span");
+    b.className = "who";
+    b.textContent = who;
+    li.append(b);
+  }
+  li.append(text);
+  list.append(li);
+  while (list.children.length > 300) list.firstChild.remove();
+  if (atEnd) list.scrollTop = list.scrollHeight;
+}
+
+// ---------- Vídeo ----------
+
+function dropPeer() {
+  round++;
+  clearTimeout(subTimer);
+  pc?.close();
+  pc = null;
+}
+
+function subscribe() {
+  dropPeer();
+  if (!live || ended || ws?.readyState !== WebSocket.OPEN) return;
+  if (!video.videoWidth) cover("Conectando ao vídeo");
+  send({ type: "subscribe", n: round });
+  subTimer = setTimeout(retrySubscribe, 15000);
+}
+
+function retrySubscribe() {
+  clearTimeout(subTimer);
+  if (!live || ended) return;
+  cover("Reconectando ao vídeo", "A conexão de quem transmite pode estar instável.");
+  dropPeer();
+  subTimer = setTimeout(subscribe, subDelay);
+  subDelay = Math.min(subDelay * 1.6, 10000);
+}
+
+async function onOffer(msg) {
+  if (msg.n !== round) return;
+  const mine = round;
+  const peer = (pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle" }));
+  const stream = new MediaStream();
+  peer.ontrack = (e) => {
+    // Atraso mínimo: não acumula reserva de vídeo além do necessário.
+    if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
+    stream.addTrack(e.track);
+    if (video.srcObject !== stream) video.srcObject = stream;
+    play();
+  };
+  peer.onconnectionstatechange = () => {
+    if (peer === pc && peer.connectionState === "failed") retrySubscribe();
+  };
+  try {
+    await peer.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+    await peer.setLocalDescription(await peer.createAnswer());
+    if (mine === round) send({ type: "answer", n: mine, sdp: peer.localDescription.sdp });
+  } catch (e) {
+    console.error(e);
+    if (mine === round) retrySubscribe();
+  }
+}
+
+async function play() {
+  try {
+    await video.play();
+  } catch {
+    // O navegador bloqueou o som: começa mudo e deixa o botão à vista.
+    video.muted = true;
+    video.play().catch(() => {});
+  }
+  showMute();
+}
+
+function showMute() {
+  $("mute").hidden = false;
+  $("mute").textContent = video.muted ? "Ligar som" : "Desligar som";
+}
+
+// Detecta imagem congelada (celular sem rede): a conexão com o servidor continua de pé.
+let lastFrames = 0, stalledFor = 0;
+setInterval(async () => {
+  const peer = pc;
+  if (!peer || peer.connectionState !== "connected") return;
+  let frames = 0;
+  for (const s of (await peer.getStats()).values()) {
+    if (s.type === "inbound-rtp" && s.kind === "video") frames = s.framesDecoded ?? 0;
+  }
+  if (peer !== pc) return;
+  if (frames > 0 && frames !== lastFrames) {
+    stalledFor = 0;
+    subDelay = 2000;
+    clearTimeout(subTimer);
+    cover(null);
+  } else if (++stalledFor === 4) {
+    cover("Imagem interrompida", "Voltará sozinha quando a conexão se recuperar.");
+  } else if (stalledFor >= 12) {
+    stalledFor = 0;
+    retrySubscribe();
+  }
+  lastFrames = frames;
+}, 1000);
+
+// ---------- Conexão ----------
+
+function send(msg) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function connect() {
+  clearTimeout(wsTimer);
+  const url = new URL("/api/watch", location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("t", token);
+  url.searchParams.set("name", name);
+  const sock = (ws = new WebSocket(url));
+  pongAt = Date.now();
+
+  sock.onmessage = (e) => {
+    if (sock !== ws) return;
+    pongAt = Date.now();
+    if (e.data === "pong") return;
+    const msg = JSON.parse(e.data);
+    switch (msg.type) {
+      case "hello":
+        wsDelay = 1000;
+        myId = msg.id;
+        iceServers = msg.iceServers;
+        live = msg.live;
+        live ? subscribe() : (dropPeer(), waiting());
+        break;
+      case "live":
+        live = true;
+        subDelay = 2000;
+        subscribe();
+        break;
+      case "offline":
+        live = false;
+        dropPeer();
+        video.srcObject = null;
+        $("mute").hidden = true;
+        cover("Transmissão pausada", "Pode deixar esta página aberta: o vídeo volta sozinho.");
+        break;
+      case "offer": onOffer(msg); break;
+      case "sub_error": if (msg.n === round) retrySubscribe(); break;
+      case "count": $("count").textContent = msg.count === 1 ? "1 pessoa" : `${msg.count} pessoas`; break;
+      case "chat": addLine(msg.owner ? "owner" : "", msg.from === myId ? "Você" : msg.name, msg.text); break;
+      case "notice": addLine("notice", "", msg.text); break;
+    }
+  };
+
+  sock.onclose = (e) => {
+    if (sock !== ws || ended) return;
+    if (e.code === 4001 || e.code === 4003) {
+      return closeGate("Este link não vale mais", "Peça um link novo a quem está transmitindo.");
+    }
+    if (e.code === 4002) return closeGate("Transmissão lotada", "Espere alguém sair e recarregue a página.");
+    if (e.code === 4004) return closeGate("Você saiu da transmissão", "Quem transmite removeu você da sala.");
+    if (!pc) cover("Reconectando", "Verifique sua internet.");
+    wsTimer = setTimeout(connect, wsDelay);
+    wsDelay = Math.min(wsDelay * 1.7, 15000);
+  };
+}
+
+setInterval(() => {
+  if (ended || ws?.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - pongAt > 45000) {
+    // Conexão morta sem aviso (troca de rede): abandona e abre outra.
+    const old = ws;
+    ws = null;
+    old.close();
+    connect();
+  } else ws.send("ping");
+}, 20000);
+
+// ---------- Ações ----------
+
+$("join").addEventListener("submit", (e) => {
+  e.preventDefault();
+  name = $("name").value.trim();
+  if (!name || !token) return;
+  try { localStorage.setItem("name", name); } catch {}
+  $("gate").hidden = true;
+  $("room").hidden = false;
+  cover("Entrando");
+  connect();
+});
+
+$("say").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  if (ws?.readyState !== WebSocket.OPEN) return addLine("notice", "", "Sem conexão. A mensagem não foi enviada.");
+  send({ type: "chat", text });
+  $("text").value = "";
+});
+
+$("mute").addEventListener("click", () => {
+  video.muted = !video.muted;
+  video.play().catch(() => {});
+  showMute();
+});
+
+$("full").addEventListener("click", () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if ($("stage").requestFullscreen) $("stage").requestFullscreen().catch(() => {});
+  else video.webkitEnterFullscreen?.(); // iPhone
+});
+
+if (token) {
+  try { $("name").value = localStorage.getItem("name") ?? ""; } catch {}
+} else {
+  closeGate("Falta o convite", "Abra o link que você recebeu de quem está transmitindo.");
+}

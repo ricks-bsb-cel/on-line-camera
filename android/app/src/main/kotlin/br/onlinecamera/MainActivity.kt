@@ -1,0 +1,405 @@
+package br.onlinecamera
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+
+private val Bg = Color(0xFF10141A)
+private val Panel = Color(0xFF181E26)
+private val Ink = Color(0xFFEEF1F4)
+private val Muted = Color(0xFFA3AFBC)
+private val LiveRed = Color(0xFFFF5A3C)
+private val Action = Color(0xFFF2C14E)
+private val OnAction = Color(0xFF1C1605)
+
+class MainActivity : ComponentActivity() {
+    private val studio get() = App.studio
+
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        if (r[Manifest.permission.CAMERA] == true) studio.onCameraPermission()
+        else if (r.containsKey(Manifest.permission.CAMERA)) {
+            studio.notice("Sem a permissão de câmera, o Android não deixa usar câmeras USB. Libere em Configurações > Apps.")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val bars = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
+        super.onCreate(savedInstanceState)
+        studio.start()
+        if (savedInstanceState == null) askPermissions()
+        setContent {
+            MaterialTheme(
+                darkColorScheme(
+                    primary = Action, onPrimary = OnAction, background = Bg, onBackground = Ink, surface = Bg, onSurface = Ink,
+                    onSurfaceVariant = Muted, surfaceContainerHigh = Panel, surfaceContainerHighest = Panel,
+                    secondaryContainer = Color(0xFF2B343F), onSecondaryContainer = Ink, error = Color(0xFFFF8A73), outline = Color(0xFF5B6877),
+                ),
+            ) {
+                // safeDrawing = barra de status, recortes, barra de navegação (voltar, início, recentes) e teclado.
+                // Nenhum controle do app fica embaixo deles.
+                Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    CompositionLocalProvider(LocalContentColor provides Ink) { Root() }
+                }
+            }
+        }
+    }
+
+    private fun askPermissions() {
+        val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
+        permissions.launch(wanted.toTypedArray())
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) studio.stopIfIdle()
+    }
+
+    private fun share(text: String, title: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(send, title))
+    }
+
+    private fun copy(text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("On-line Camera", text))
+        studio.notice("Copiado.")
+    }
+
+    // ---------- Telas ----------
+
+    @Composable
+    private fun Root() {
+        val s by studio.state.collectAsStateWithLifecycle()
+        var settings by rememberSaveable { mutableStateOf(!s.configured) }
+
+        LaunchedEffect(s.live) {
+            if (s.live != Live.OFF) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val snack = remember { SnackbarHostState() }
+        LaunchedEffect(s.notice) {
+            s.notice?.let { studio.notice(null); snack.showSnackbar(it) }
+        }
+        Box(Modifier.fillMaxSize()) {
+            if (settings) Settings(s) { settings = false } else Main(s) { settings = true }
+            SnackbarHost(snack, Modifier.align(Alignment.TopCenter))
+        }
+    }
+
+    @Composable
+    private fun Main(s: UiState, openSettings: () -> Unit) {
+        var people by rememberSaveable { mutableStateOf(false) }
+        val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val controls: @Composable () -> Unit = { Controls(s, { people = true }, openSettings) }
+        if (landscape) {
+            Row(Modifier.fillMaxSize()) {
+                Preview(s, Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.width(320.dp).fillMaxHeight()) { controls(); Chat(s, Modifier.weight(1f)) }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Preview(s, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                controls()
+                Chat(s, Modifier.weight(1f))
+            }
+        }
+        if (people) People(s) { people = false }
+    }
+
+    @Composable
+    private fun Preview(s: UiState, modifier: Modifier) {
+        Box(modifier.background(Color.Black)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    SurfaceViewRenderer(ctx).apply {
+                        init(studio.publisher.egl.eglBaseContext, null)
+                        setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                        studio.publisher.videoTrack.addSink(this)
+                    }
+                },
+                onRelease = {
+                    studio.publisher.videoTrack.removeSink(it)
+                    it.release()
+                },
+            )
+            if (s.camera !is CameraState.Running) CameraHelp(s.camera, Modifier.matchParentSize())
+            Row(Modifier.align(Alignment.BottomStart).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val (text, color, ink) = when (s.live) {
+                    Live.OFF -> Triple("Fora do ar", Color(0xCC10141A), Ink)
+                    Live.STARTING -> Triple("Conectando", Color(0xCC10141A), Ink)
+                    Live.ON -> Triple("Ao vivo", LiveRed, Color(0xFF1D0600))
+                    Live.RECOVERING -> Triple("Reconectando", Action, OnAction)
+                }
+                Tag(text, color, ink)
+                s.stats?.let {
+                    Spacer(Modifier.width(8.dp))
+                    Tag("${it.width}x${it.height}, ${it.fps} fps, ${"%.1f".format(it.kbps / 1000f)} Mbps", Color(0xCC10141A), Ink)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Tag(text: String, color: Color, ink: Color) = Text(
+        text, color = ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.background(color, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+
+    @Composable
+    private fun CameraHelp(c: CameraState, modifier: Modifier) {
+        val (title, text) = when (c) {
+            CameraState.None -> "Conecte a câmera" to "Ligue a Osmo Pocket no celular pelo cabo USB-C e escolha Webcam na tela dela."
+            CameraState.NeedsPermission -> "Permita o uso da câmera" to "O Android vai perguntar se este app pode acessá-la."
+            is CameraState.Opening -> "Abrindo a câmera" to c.detail
+            is CameraState.Failed -> "A câmera não abriu" to c.reason
+            is CameraState.Running -> return
+        }
+        Column(
+            modifier.background(Color(0xD9080B0F)).padding(horizontal = 24.dp, vertical = 12.dp),
+            Arrangement.Center, Alignment.CenterHorizontally,
+        ) {
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(text, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+            if (c is CameraState.Failed || c == CameraState.NeedsPermission) {
+                Row {
+                    TextButton(onClick = { askPermissions(); studio.retryCamera() }) { Text("Tentar de novo") }
+                    if (c is CameraState.Failed) TextButton(onClick = { share(studio.report(), "Enviar relatório") }) { Text("Enviar relatório") }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Controls(s: UiState, openPeople: () -> Unit, openSettings: () -> Unit) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            if (!s.online) {
+                val text = when {
+                    !s.configured -> "Falta configurar o servidor."
+                    s.serverError != null -> s.serverError
+                    else -> "Conectando ao servidor"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text, Modifier.weight(1f), color = Muted, fontSize = 14.sp)
+                    if (!s.configured) TextButton(onClick = openSettings) { Text("Configurar") }
+                    else if (s.serverError != null) TextButton(onClick = studio::reconnect) { Text("Tentar agora") }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (s.live == Live.OFF) {
+                    Button(
+                        onClick = studio::goLive, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(8.dp),
+                        enabled = s.online && s.camera is CameraState.Running,
+                    ) { Text("Transmitir", fontWeight = FontWeight.Bold) }
+                } else {
+                    Button(
+                        onClick = studio::pause, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(LiveRed, Color(0xFF1D0600)),
+                    ) { Text("Pausar", fontWeight = FontWeight.Bold) }
+                }
+                FilledTonalButton(
+                    onClick = { s.link?.let { share("Vou transmitir ao vivo. Para assistir, abra: $it", "Convidar") } },
+                    Modifier.weight(1f).height(50.dp), enabled = s.link != null, shape = RoundedCornerShape(8.dp),
+                ) { Text("Convidar") }
+            }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                TextButton(onClick = { studio.setMuted(!s.muted) }) { Text(if (s.muted) "Ligar microfone" else "Mudo") }
+                TextButton(onClick = openPeople) { Text("Pessoas (${s.viewers.size})") }
+                TextButton(onClick = openSettings) { Text("Ajustes") }
+            }
+        }
+    }
+
+    @Composable
+    private fun Chat(s: UiState, modifier: Modifier) {
+        val list = rememberLazyListState()
+        LaunchedEffect(s.chat.lastOrNull()?.id) { if (s.chat.isNotEmpty()) list.animateScrollToItem(s.chat.lastIndex) }
+        var text by rememberSaveable { mutableStateOf("") }
+        val send = { if (studio.say(text)) text = "" }
+        Column(modifier.fillMaxWidth().background(Panel)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (s.chat.isEmpty()) item { Text("As mensagens aparecem aqui.", color = Muted) }
+                items(s.chat, key = { it.id }) { m ->
+                    Text(buildAnnotatedString {
+                        withStyle(SpanStyle(if (m.owner) Action else Ink, fontWeight = FontWeight.SemiBold)) { append(if (m.owner) "Você" else m.name) }
+                        append("  ${m.text}")
+                    })
+                }
+            }
+            Row(Modifier.padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                OutlinedTextField(
+                    text, { text = it.take(500) }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Mensagem") },
+                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }),
+                )
+                Button(onClick = send, enabled = text.isNotBlank(), shape = RoundedCornerShape(8.dp)) { Text("Enviar") }
+            }
+        }
+    }
+
+    @Composable
+    private fun People(s: UiState, close: () -> Unit) {
+        var confirm by remember { mutableStateOf(false) }
+        if (confirm) {
+            AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text("Revogar o link?") },
+                text = { Text("Todos serão desconectados na hora e o link atual deixa de funcionar. Um link novo será criado para você enviar a quem quiser.") },
+                confirmButton = { TextButton(onClick = { studio.revoke(); confirm = false; close() }) { Text("Revogar") } },
+                dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
+            )
+            return
+        }
+        AlertDialog(
+            onDismissRequest = close,
+            title = { Text(if (s.viewers.isEmpty()) "Ninguém assistindo" else "Assistindo agora") },
+            text = {
+                Column {
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                        items(s.viewers, key = { it.id }) { v ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(v.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = { studio.kick(v) }) { Text("Remover") }
+                            }
+                        }
+                    }
+                    if (s.viewers.isNotEmpty()) {
+                        Text("Quem for removido ainda pode voltar pelo link. Para impedir, revogue o link.", color = Muted, fontSize = 13.sp)
+                    }
+                    s.link?.let { link ->
+                        Text(link, Modifier.padding(top = 14.dp), fontSize = 13.sp)
+                        TextButton(onClick = { copy(link) }, contentPadding = PaddingValues(0.dp)) { Text("Copiar link") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = close) { Text("Fechar") } },
+            dismissButton = {
+                TextButton(onClick = { confirm = true }, enabled = s.online) { Text("Revogar link", color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
+
+    @Composable
+    private fun Settings(s: UiState, close: () -> Unit) {
+        val prefs = studio.prefs
+        var server by rememberSaveable { mutableStateOf(prefs.server) }
+        var key by rememberSaveable { mutableStateOf(prefs.key) }
+        var lines by rememberSaveable { mutableIntStateOf(prefs.lines) }
+        var mode by rememberSaveable { mutableStateOf(prefs.mode) }
+        var cameraAudio by rememberSaveable { mutableStateOf(prefs.cameraAudio) }
+
+        val save = {
+            val newServer = Prefs.normalize(server) != prefs.server || key.trim() != prefs.key
+            val newVideo = lines != prefs.lines || mode != prefs.mode
+            prefs.server = server
+            prefs.key = key
+            prefs.lines = lines
+            prefs.mode = mode
+            prefs.cameraAudio = cameraAudio
+            studio.settingsChanged(newServer, newVideo)
+            close()
+        }
+        BackHandler(onBack = save)
+
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(10.dp)) {
+                Text("Ajustes", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+
+                Heading("Servidor")
+                OutlinedTextField(
+                    server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Endereço") },
+                    placeholder = { Text("on-line-camera.seu-nome.workers.dev") },
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                )
+                OutlinedTextField(
+                    key, { key = it }, Modifier.fillMaxWidth(), label = { Text("Chave do transmissor (OWNER_KEY)") },
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                )
+                Text("Use esta mesma chave no Cloudflare. Quem a tiver controla sua transmissão; não a envie aos espectadores.", color = Muted, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { copy(key) }, shape = RoundedCornerShape(8.dp)) { Text("Copiar chave") }
+                    FilledTonalButton(onClick = { share(key, "Enviar a chave para você") }, shape = RoundedCornerShape(8.dp)) { Text("Enviar para mim") }
+                }
+
+                Heading("Qualidade enviada")
+                Choice("720p, cerca de 1,1 GB por hora", lines == 720) { lines = 720 }
+                Choice("1080p, cerca de 2 GB por hora", lines == 1080) { lines = 1080 }
+
+                Heading("Som")
+                Choice("Microfone do celular", !cameraAudio) { cameraAudio = false }
+                Choice("Microfone da câmera, se o Android o reconhecer", cameraAudio) { cameraAudio = true }
+
+                Heading("Imagem da câmera")
+                Choice("Automática", mode == null) { mode = null }
+                s.modes.forEach { m -> Choice(m.label, mode == m.id) { mode = m.id } }
+                if (s.modes.isEmpty()) Text("Conecte a câmera para ver os modos dela.", color = Muted, fontSize = 13.sp)
+
+                Heading("Diagnóstico")
+                Text("Lista os formatos da câmera e os últimos erros. Não inclui a chave nem o link.", color = Muted, fontSize = 13.sp)
+                FilledTonalButton(onClick = { share(studio.report(), "Enviar relatório") }, shape = RoundedCornerShape(8.dp)) { Text("Enviar relatório") }
+            }
+            Button(onClick = save, Modifier.fillMaxWidth().padding(16.dp).height(50.dp), shape = RoundedCornerShape(8.dp)) {
+                Text("Salvar", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    @Composable
+    private fun Heading(text: String) = Text(text, Modifier.padding(top = 14.dp), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+
+    @Composable
+    private fun Choice(text: String, selected: Boolean, pick: () -> Unit) = Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, role = Role.RadioButton, onClick = pick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected, null)
+        Text(text, Modifier.padding(start = 12.dp))
+    }
+}

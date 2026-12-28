@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#10141a">
+  <meta property="og:title" content="Transmissão ao vivo">
+  <meta property="og:description" content="Toque para assistir no navegador.">
+  <title>Transmissão ao vivo</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main id="gate" class="gate">
+    <form id="join" class="gate-box">
+      <h1 id="gate-title">Transmissão ao vivo</h1>
+      <p id="gate-text">Diga seu nome para entrar. Quem transmite e quem usa o chat vai ver esse nome.</p>
+      <div id="join-fields">
+        <label for="name">Seu nome</label>
+        <input id="name" name="name" maxlength="40" autocomplete="given-name" required>
+        <button type="submit">Entrar</button>
+      </div>
+    </form>
+  </main>
+
+  <main id="room" class="room" hidden>
+    <section class="stage" id="stage" aria-label="Vídeo">
+      <video id="video" autoplay playsinline></video>
+      <div id="cover" class="cover" role="status">
+        <p id="cover-title"></p>
+        <p id="cover-text"></p>
+      </div>
+      <div class="stage-bar">
+        <span id="badge" class="badge" hidden>Ao vivo</span>
+        <span id="count" class="count"></span>
+        <span class="spacer"></span>
+        <button id="mute" type="button" hidden>Desligar som</button>
+        <button id="full" type="button">Tela cheia</button>
+      </div>
+    </section>
+    <section class="chat" aria-label="Chat">
+      <ol id="messages" aria-live="polite"></ol>
+      <form id="say">
+        <label class="sr" for="text">Mensagem</label>
+        <input id="text" maxlength="500" autocomplete="off" placeholder="Escreva uma mensagem" enterkeyhint="send">
+        <button type="submit">Enviar</button>
+      </form>
+    </section>
+  </main>
+  <noscript>Ative o JavaScript do navegador para assistir.</noscript>
+</body>
+</html>

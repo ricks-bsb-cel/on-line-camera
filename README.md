@@ -1,0 +1,54 @@
+# On-line Camera
+
+Transmite ao vivo a imagem de uma câmera USB (DJI Osmo Pocket 4) ligada a um celular Android,
+para quem tiver o link, direto no navegador e com pouco atraso.
+
+```
+Osmo Pocket 4 --USB-C--> app Android --WebRTC--> Cloudflare Realtime SFU --WebRTC--> navegador
+                              \________ Worker + Durable Object ________/
+                                 link, presença, chat, revogação
+```
+
+- `android/`: app em Kotlin. Captura UVC, codifica em H.264 e publica.
+- `server/`: Worker do Cloudflare. Página dos espectadores, chat, link e sinalização do vídeo.
+
+Nada é gravado: nem vídeo, nem chat.
+
+## Servidor
+
+Publicado pelo Cloudflare Workers Builds a partir deste repositório, com `server` como diretório raiz.
+
+Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é público):
+
+| Nome | O que é |
+|---|---|
+| `SFU_APP_ID` | ID do app em Realtime > SFU |
+| `SFU_APP_TOKEN` | Token do mesmo app |
+| `OWNER_KEY` | Chave do transmissor, gerada pelo app em Ajustes (mínimo de 16 caracteres) |
+| `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
+
+O limite de espectadores é `MAX_VIEWERS`, em `server/wrangler.jsonc`.
+
+```bash
+cd server && npm ci && npm run typecheck && npm test
+```
+
+O teste sobe o Worker localmente, um SFU de teste e navegadores reais (Playwright).
+
+## App
+
+Requer JDK 17 ou mais novo e Android SDK 36.
+
+```bash
+cd android && ./gradlew testReleaseUnitTest assembleRelease
+```
+
+O APK sai em `android/app/build/outputs/apk/release/`. Para assinar com uma chave própria, crie
+`android/keystore.properties` com `storeFile`, `storePassword`, `keyAlias` e `keyPassword`.
+Um APK assinado com outra chave só instala depois de remover o anterior.
+
+## Limites conhecidos
+
+- A câmera precisa oferecer MJPEG ou vídeo sem compressão por USB. H.264 por USB ainda não é lido.
+- O nome digitado pelo espectador não é verificado.
+- Remover uma pessoa não a bloqueia; para isso, revogue o link.

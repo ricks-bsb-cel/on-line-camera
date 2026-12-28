@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Interface de vídeo (UVC). -->
+    <usb-device class="14" />
+    <!-- Dispositivo composto com vídeo, como a maioria das webcams. -->
+    <usb-device class="239" subclass="2" />
+</resources>

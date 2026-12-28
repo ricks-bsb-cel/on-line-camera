@@ -1,0 +1,13 @@
+node_modules/
+.wrangler/
+.dev.vars
+*.log
+.gradle/
+build/
+local.properties
+*.apk
+*.jks
+*.keystore
+keystore.properties
+.kotlin/
+.idea/

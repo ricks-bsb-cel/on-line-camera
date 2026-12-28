@@ -1,0 +1,342 @@
+import { DurableObject } from "cloudflare:workers";
+import { json, type Env } from "./index";
+import { Sfu, SfuError, type Sdp } from "./sfu";
+
+interface Broadcast {
+  sessionId: string;
+  tracks: { trackName: string; kind: "audio" | "video" }[];
+}
+
+/** Estado de cada conexão; sobrevive à hibernação do Durable Object. */
+interface Conn {
+  role: "owner" | "viewer";
+  id: string;
+  name: string;
+  token: string;
+  lastChat: number;
+  sfu?: { sessionId: string; mids: string[] };
+}
+
+export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } as const;
+/** Tolerância para o celular trocar de rede sem encerrar a transmissão. */
+const OWNER_GRACE_MS = 30_000;
+const MAX_CHAT = 500;
+const CHAT_INTERVAL_MS = 400;
+
+function randomToken(bytes = 16): string {
+  const raw = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+}
+
+/** Remove caracteres de controle e de inversão de direção do texto. */
+function clean(text: unknown, max: number): string {
+  if (typeof text !== "string") return "";
+  const safe = text.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim();
+  return Array.from(safe).slice(0, max).join("");
+}
+
+export class Room extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  private get sfu(): Sfu {
+    return new Sfu({
+      base: this.env.SFU_BASE,
+      appId: this.env.SFU_APP_ID!.trim(),
+      appToken: this.env.SFU_APP_TOKEN!.trim(),
+    });
+  }
+
+  private async token(): Promise<string> {
+    let token = await this.ctx.storage.get<string>("token");
+    if (!token) {
+      token = randomToken();
+      await this.ctx.storage.put("token", token);
+    }
+    return token;
+  }
+
+  private live() {
+    return this.ctx.storage.get<Broadcast>("live");
+  }
+
+  private sockets(role: Conn["role"]): { ws: WebSocket; conn: Conn }[] {
+    return this.ctx
+      .getWebSockets(role)
+      .filter((ws) => ws.readyState === WebSocket.OPEN)
+      .map((ws) => ({ ws, conn: ws.deserializeAttachment() as Conn }));
+  }
+
+  private send(ws: WebSocket, msg: unknown) {
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // Conexão já encerrada; webSocketClose cuida da limpeza.
+    }
+  }
+
+  private broadcast(role: Conn["role"], msg: unknown) {
+    for (const { ws } of this.sockets(role)) this.send(ws, msg);
+  }
+
+  private presence() {
+    const viewers = this.sockets("viewer").map(({ conn }) => ({ id: conn.id, name: conn.name }));
+    this.broadcast("owner", { type: "presence", viewers });
+    this.broadcast("viewer", { type: "count", count: viewers.length });
+  }
+
+  private async iceServers(): Promise<unknown[]> {
+    const fallback = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+    const id = this.env.TURN_KEY_ID?.trim();
+    const token = this.env.TURN_KEY_TOKEN?.trim();
+    if (!id || !token) return fallback;
+    try {
+      const res = await fetch(`${this.env.SFU_BASE}/turn/keys/${id}/credentials/generate-ice-servers`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl: 86_400 }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      const data = (await res.json()) as { iceServers?: unknown };
+      if (!res.ok || !data.iceServers) return fallback;
+      return Array.isArray(data.iceServers) ? data.iceServers : [data.iceServers];
+    } catch {
+      return fallback;
+    }
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    try {
+      switch (`${req.method} ${url.pathname}`) {
+        case "GET /api/watch":
+          return await this.acceptViewer(url);
+        case "GET /api/owner/ws":
+          return await this.acceptOwner(req, url);
+        case "POST /api/owner/publish":
+          return await this.publish(await req.json());
+        case "POST /api/owner/live":
+          return await this.goLive(await req.json());
+        case "POST /api/owner/pause":
+          await this.endBroadcast();
+          return json({ ok: true });
+        case "POST /api/owner/revoke":
+          return await this.revoke(url);
+        case "POST /api/owner/kick":
+          return await this.kick(await req.json());
+      }
+      return json({ error: "Não encontrado" }, 404);
+    } catch (e) {
+      console.error(e);
+      if (e instanceof SyntaxError) return json({ error: "Pedido inválido" }, 400);
+      return json({ error: e instanceof Error ? e.message : "Erro interno" }, e instanceof SfuError ? 502 : 500);
+    }
+  }
+
+  // ---------- Entrada ----------
+
+  private accept(conn: Conn): { res: Response; ws: WebSocket } {
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [conn.role]);
+    pair[1].serializeAttachment(conn);
+    return { res: new Response(null, { status: 101, webSocket: pair[0] }), ws: pair[1] };
+  }
+
+  /** Aceita e fecha em seguida, porque o navegador só enxerga o motivo pelo código de fechamento. */
+  private reject(code: number, reason: string): Response {
+    const pair = new WebSocketPair();
+    pair[1].accept();
+    pair[1].close(code, reason);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  private async acceptViewer(url: URL): Promise<Response> {
+    const name = clean(url.searchParams.get("name"), 40);
+    const given = url.searchParams.get("t") ?? "";
+    const iceServers = await this.iceServers();
+    const live = await this.live();
+    const token = await this.token();
+    // Daqui até accept() não há await: uma revogação simultânea não escapa.
+    if (!name || given !== token) return this.reject(CLOSE.INVALID, "Link inválido");
+    if (this.sockets("viewer").length >= (Number(this.env.MAX_VIEWERS) || 20)) {
+      return this.reject(CLOSE.FULL, "Transmissão lotada");
+    }
+    const id = crypto.randomUUID();
+    const { res, ws } = this.accept({ role: "viewer", id, name, token, lastChat: 0 });
+    this.send(ws, { type: "hello", id, live: !!live, iceServers });
+    this.presence();
+    return res;
+  }
+
+  private async acceptOwner(req: Request, url: URL): Promise<Response> {
+    if (req.headers.get("Upgrade") !== "websocket") return json({ error: "Use WebSocket" }, 426);
+    const iceServers = await this.iceServers();
+    const token = await this.token();
+    const live = await this.live();
+    await this.ctx.storage.deleteAlarm();
+    const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
+    this.send(ws, { type: "hello", link: `${url.origin}/v/${token}`, live: !!live, iceServers });
+    this.presence();
+    return res;
+  }
+
+  // ---------- Transmissor ----------
+
+  private async publish(body: { sdp?: string; tracks?: { mid: string; kind: "audio" | "video" }[] }): Promise<Response> {
+    if (!body.sdp || !body.tracks?.length) return json({ error: "Pedido inválido" }, 400);
+    const sessionId = await this.sfu.newSession();
+    const tracks = body.tracks.map((t) => ({ mid: t.mid, kind: t.kind, trackName: `${t.kind}-${randomToken(8)}` }));
+    const { sdp } = await this.sfu.addTracks(
+      sessionId,
+      tracks.map(({ mid, trackName }) => ({ location: "local" as const, mid, trackName })),
+      { type: "offer", sdp: body.sdp },
+    );
+    const pending: Broadcast = { sessionId, tracks: tracks.map(({ trackName, kind }) => ({ trackName, kind })) };
+    await this.ctx.storage.put("pending", pending);
+    return json({ sessionId, sdp: sdp.sdp });
+  }
+
+  /** Só é chamado depois que o vídeo do celular chegou ao SFU; antes disso, assinar falharia. */
+  private async goLive(body: { sessionId?: string }): Promise<Response> {
+    const pending = await this.ctx.storage.get<Broadcast>("pending");
+    if (!pending || pending.sessionId !== body.sessionId) return json({ error: "Transmissão substituída" }, 409);
+    await this.ctx.storage.put("live", pending);
+    await this.ctx.storage.delete("pending");
+    this.broadcast("viewer", { type: "live" });
+    this.broadcast("owner", { type: "live", live: true });
+    return json({ ok: true });
+  }
+
+  private async endBroadcast() {
+    await this.ctx.storage.delete(["live", "pending"]);
+    this.broadcast("viewer", { type: "offline" });
+    this.broadcast("owner", { type: "live", live: false });
+  }
+
+  private async revoke(url: URL): Promise<Response> {
+    const token = randomToken();
+    await this.ctx.storage.put("token", token);
+    await Promise.all(this.sockets("viewer").map((v) => this.drop(v.ws, v.conn, CLOSE.REVOKED, "Link revogado")));
+    const link = `${url.origin}/v/${token}`;
+    this.broadcast("owner", { type: "link", link });
+    this.presence();
+    return json({ link });
+  }
+
+  private async kick(body: { id?: string }): Promise<Response> {
+    const hit = this.sockets("viewer").find((v) => v.conn.id === body.id);
+    if (hit) await this.drop(hit.ws, hit.conn, CLOSE.KICKED, "Removido pelo transmissor");
+    this.presence();
+    return json({ ok: !!hit });
+  }
+
+  private async drop(ws: WebSocket, conn: Conn, code: number, reason: string) {
+    try {
+      ws.close(code, reason);
+    } catch {}
+    await this.stopMedia(conn);
+  }
+
+  private async stopMedia(conn: Conn) {
+    if (!conn.sfu) return;
+    try {
+      await this.sfu.forceClose(conn.sfu.sessionId, conn.sfu.mids);
+    } catch (e) {
+      // Normal quando o navegador já encerrou a própria sessão.
+      console.log("forceClose:", e instanceof Error ? e.message : e);
+    }
+  }
+
+  // ---------- Mensagens ----------
+
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (typeof raw !== "string" || raw.length > 64_000) return;
+    let msg: any;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const conn = ws.deserializeAttachment() as Conn;
+    if (msg?.type === "chat") return this.chat(ws, conn, msg.text);
+    if (conn.role !== "viewer") return;
+    if (msg?.type === "subscribe") return this.subscribe(ws, conn, Number(msg.n) || 0);
+    if (msg?.type === "answer") return this.answer(ws, conn, msg);
+  }
+
+  private chat(ws: WebSocket, conn: Conn, rawText: unknown) {
+    const text = clean(rawText, MAX_CHAT);
+    const now = Date.now();
+    if (!text) return;
+    if (now - conn.lastChat < CHAT_INTERVAL_MS) {
+      this.send(ws, { type: "notice", text: "Devagar: espere um instante para enviar outra mensagem." });
+      return;
+    }
+    conn.lastChat = now;
+    ws.serializeAttachment(conn);
+    const out = { type: "chat", id: crypto.randomUUID(), from: conn.id, name: conn.name, owner: conn.role === "owner", text, at: now };
+    this.broadcast("viewer", out);
+    this.broadcast("owner", out);
+  }
+
+  private async subscribe(ws: WebSocket, conn: Conn, n: number) {
+    const live = await this.live();
+    if (!live) return this.send(ws, { type: "offline" });
+    const previous = conn.sfu;
+    try {
+      const sessionId = await this.sfu.newSession();
+      const { sdp, tracks } = await this.sfu.addTracks(
+        sessionId,
+        live.tracks.map((t) => ({ location: "remote" as const, sessionId: live.sessionId, trackName: t.trackName, kind: t.kind })),
+      );
+      const sfu = { sessionId, mids: tracks.flatMap((t) => (t.mid != null ? [String(t.mid)] : [])) };
+      // O link pode ter sido revogado, ou a pessoa removida, enquanto o SFU respondia.
+      if (ws.readyState !== WebSocket.OPEN || conn.token !== (await this.token())) {
+        await this.stopMedia({ ...conn, sfu });
+        return;
+      }
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() as Conn), sfu });
+      this.send(ws, { type: "offer", n, sdp: sdp.sdp });
+      if (previous) await this.stopMedia({ ...conn, sfu: previous });
+    } catch (e) {
+      console.error("subscribe:", e);
+      this.send(ws, { type: "sub_error", n });
+    }
+  }
+
+  private async answer(ws: WebSocket, conn: Conn, msg: { n?: number; sdp?: string }) {
+    if (!conn.sfu || typeof msg.sdp !== "string") return;
+    try {
+      const answer: Sdp = { type: "answer", sdp: msg.sdp };
+      await this.sfu.renegotiate(conn.sfu.sessionId, answer);
+    } catch (e) {
+      console.error("answer:", e);
+      this.send(ws, { type: "sub_error", n: msg.n });
+    }
+  }
+
+  // ---------- Saída ----------
+
+  async webSocketClose(ws: WebSocket, code: number) {
+    const conn = ws.deserializeAttachment() as Conn;
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code);
+    } catch {}
+    if (conn.role === "viewer") {
+      this.presence();
+      await this.stopMedia(conn);
+    } else if (!this.sockets("owner").length && (await this.live())) {
+      await this.ctx.storage.setAlarm(Date.now() + OWNER_GRACE_MS);
+    }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    await this.webSocketClose(ws, 1011);
+  }
+
+  async alarm() {
+    if (!this.sockets("owner").length) await this.endBroadcast();
+  }
+}
