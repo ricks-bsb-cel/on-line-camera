@@ -23,7 +23,7 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 | Nome | O que é |
 |---|---|
 | `SFU_APP_ID` | ID do app em Realtime > SFU |
-| `SFU_APP_TOKEN` | Token do mesmo app |
+| `SFU_APP_TOKEN` | "App Secret" do mesmo app |
 | `OWNER_KEY` | Chave do transmissor, gerada pelo app em Ajustes (mínimo de 16 caracteres) |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
 
