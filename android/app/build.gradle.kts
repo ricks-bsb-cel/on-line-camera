@@ -19,8 +19,8 @@ android {
         applicationId = "br.onlinecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             // Só para emulador: ./gradlew assembleRelease -Pemulador
@@ -64,5 +64,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.legacy:legacy-support-v4:1.0.0")
     implementation("cn.hutool:hutool-core:5.8.35")
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
 }

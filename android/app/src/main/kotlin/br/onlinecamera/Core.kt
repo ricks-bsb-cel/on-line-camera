@@ -72,6 +72,10 @@ class Prefs(context: Context) {
         get() = p.getBoolean("frontCamera", false)
         set(v) = p.edit().putBoolean("frontCamera", v).apply()
 
+    var muted: Boolean
+        get() = p.getBoolean("muted", false)
+        set(v) = p.edit().putBoolean("muted", v).apply()
+
     val configured get() = server.isNotEmpty() && key.isNotEmpty()
 
     companion object {

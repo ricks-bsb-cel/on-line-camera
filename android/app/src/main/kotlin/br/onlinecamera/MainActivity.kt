@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -64,7 +65,15 @@ private val OnAction = Color(0xFF1C1605)
 class MainActivity : ComponentActivity() {
     private val studio get() = App.studio
 
+    private var micAllowed by mutableStateOf(false)
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        if (r[Manifest.permission.RECORD_AUDIO] == true && !micAllowed) {
+            micAllowed = true
+            studio.onMicrophonePermission()
+        } else if (r[Manifest.permission.RECORD_AUDIO] == false) {
+            studio.notice("Sem a permissão de microfone, a transmissão vai sem som. Libere em Configurações > Apps.")
+        }
         if (r[Manifest.permission.CAMERA] == true) studio.onCameraPermission()
         else if (r.containsKey(Manifest.permission.CAMERA)) {
             studio.notice("Sem a permissão de câmera, o Android não deixa usar nenhuma câmera. Libere em Configurações > Apps.")
@@ -76,6 +85,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         super.onCreate(savedInstanceState)
         studio.start()
+        micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (savedInstanceState == null) askPermissions()
         setContent {
             MaterialTheme(
@@ -120,6 +130,8 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(send, title))
     }
 
+    private fun invite(link: String) = share("Vou transmitir ao vivo. Para assistir, abra: $link", "Convidar")
+
     private fun copy(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("On-line Camera", text))
         studio.notice("Copiado.")
@@ -131,6 +143,7 @@ class MainActivity : ComponentActivity() {
     private fun Root() {
         val s by studio.state.collectAsStateWithLifecycle()
         var settings by rememberSaveable { mutableStateOf(!s.configured) }
+        var qr by rememberSaveable { mutableStateOf(false) }
 
         LaunchedEffect(s.live) {
             if (s.live != Live.OFF) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -141,16 +154,22 @@ class MainActivity : ComponentActivity() {
             s.notice?.let { studio.notice(null); snack.showSnackbar(it) }
         }
         Box(Modifier.fillMaxSize()) {
-            if (settings) Settings(s) { settings = false } else Main(s) { settings = true }
+            val link = s.link
+            when {
+                settings -> Settings(s) { settings = false }
+                // Se o link for revogado com a tela aberta, o código muda junto.
+                qr && link != null -> QrInvite(link, { invite(link) }) { qr = false }
+                else -> Main(s, { qr = true }) { settings = true }
+            }
             SnackbarHost(snack, Modifier.align(Alignment.TopCenter))
         }
     }
 
     @Composable
-    private fun Main(s: UiState, openSettings: () -> Unit) {
+    private fun Main(s: UiState, openQr: () -> Unit, openSettings: () -> Unit) {
         var people by rememberSaveable { mutableStateOf(false) }
         val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val controls: @Composable () -> Unit = { Controls(s, { people = true }, openSettings) }
+        val controls: @Composable () -> Unit = { Controls(s, { people = true }, openQr, openSettings) }
         var expanded by rememberSaveable { mutableStateOf(false) }
         BackHandler(expanded) { expanded = false }
         if (expanded) {
@@ -205,6 +224,10 @@ class MainActivity : ComponentActivity() {
                     Live.RECOVERING -> Triple("Reconectando", Action, OnAction)
                 }
                 Tag(text, color, ink)
+                if (s.muted || !micAllowed) {
+                    Spacer(Modifier.width(8.dp))
+                    Tag("Sem som", Action, OnAction)
+                }
                 if (s.live != Live.OFF && s.hearts > 0) {
                     Spacer(Modifier.width(8.dp))
                     Tag("♥ ${s.hearts}", Color(0xCC10141A), Color(0xFFFFA48C))
@@ -214,6 +237,21 @@ class MainActivity : ComponentActivity() {
                     Tag("${it.width}x${it.height}, ${it.fps} fps, ${"%.1f".format(it.kbps / 1000f)} Mbps", Color(0xCC10141A), Ink)
                 }
             }
+        }
+    }
+
+    /** Mostra o estado atual do som que os espectadores ouvem; tocar inverte. */
+    @Composable
+    private fun SoundButton(muted: Boolean) {
+        val on = micAllowed && !muted
+        FilledTonalButton(
+            onClick = { if (micAllowed) studio.setMuted(!muted) else askPermissions() },
+            Modifier.height(48.dp), shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 14.dp),
+            colors = if (on) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.filledTonalButtonColors(Action, OnAction),
+        ) {
+            Icon(painterResource(if (on) R.drawable.ic_mic else R.drawable.ic_mic_off), null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (!micAllowed) "Liberar som" else if (muted) "Sem som" else "Som ligado")
         }
     }
 
@@ -258,7 +296,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Controls(s: UiState, openPeople: () -> Unit, openSettings: () -> Unit) {
+    private fun Controls(s: UiState, openPeople: () -> Unit, openQr: () -> Unit, openSettings: () -> Unit) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             if (!s.online) {
                 val text = when {
@@ -275,24 +313,27 @@ class MainActivity : ComponentActivity() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.live == Live.OFF) {
                     Button(
-                        onClick = studio::goLive, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(8.dp),
+                        onClick = studio::goLive, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(8.dp),
                         enabled = s.online && s.camera is CameraState.Running,
                     ) { Text("Transmitir", fontWeight = FontWeight.Bold) }
                 } else {
                     Button(
-                        onClick = studio::pause, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(8.dp),
+                        onClick = studio::pause, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(8.dp),
                         colors = ButtonDefaults.buttonColors(LiveRed, Color(0xFF1D0600)),
                     ) { Text("Pausar", fontWeight = FontWeight.Bold) }
                 }
                 FilledTonalButton(
-                    onClick = { s.link?.let { share("Vou transmitir ao vivo. Para assistir, abra: $it", "Convidar") } },
-                    Modifier.weight(1f).height(50.dp), enabled = s.link != null, shape = RoundedCornerShape(8.dp),
+                    onClick = { s.link?.let(::invite) },
+                    Modifier.weight(1f).height(50.dp), enabled = s.link != null, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(8.dp),
                 ) { Text("Convidar") }
+                FilledTonalIconButton(
+                    onClick = openQr, Modifier.size(50.dp), enabled = s.link != null, shape = RoundedCornerShape(8.dp),
+                ) { Icon(painterResource(R.drawable.ic_qr), "Convidar por QR code") }
             }
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                TextButton(onClick = { studio.setMuted(!s.muted) }) { Text(if (s.muted) "Ligar microfone" else "Mudo") }
-                TextButton(onClick = openPeople) { Text("Pessoas (${s.viewers.size})") }
-                TextButton(onClick = openSettings) { Text("Ajustes") }
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                SoundButton(s.muted)
+                TextButton(onClick = openPeople, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Pessoas (${s.viewers.size})") }
+                TextButton(onClick = openSettings, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Ajustes") }
             }
         }
     }

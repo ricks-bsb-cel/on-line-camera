@@ -55,7 +55,7 @@ class Studio(private val context: Context) {
     val prefs = Prefs(context).apply { if (key.isEmpty()) key = Prefs.newKey() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = ServerApi(prefs)
-    val publisher by lazy { Publisher(context).also { it.setQuality(prefs.lines) } }
+    val publisher by lazy { Publisher(context).also { it.setQuality(prefs.lines); it.setMuted(prefs.muted) } }
     private val camera by lazy {
         UsbCamera(
             context, publisher.textures, prefs,
@@ -73,7 +73,7 @@ class Studio(private val context: Context) {
         )
     }
 
-    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera))
+    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera, muted = prefs.muted))
     val state = ui.asStateFlow()
 
     // Fila única: grava na ordem dos acontecimentos, sem travar a tela.
@@ -200,6 +200,11 @@ class Studio(private val context: Context) {
     }
 
     fun onCameraPermission() = startCamera()
+
+    /** Liberado no meio da transmissão, o microfone só entra refazendo a conexão. */
+    fun onMicrophonePermission() {
+        if (ui.value.live != Live.OFF) restart.update { it + 1 }
+    }
 
     fun retryCamera() {
         if (prefs.phoneCamera) phone.restart() else camera.retry()
@@ -349,7 +354,9 @@ class Studio(private val context: Context) {
         scope.launch { attempt("Os espectadores podem demorar a ver a pausa") { api.post("pause") } }
     }
 
+    /** Vale antes e durante a transmissão, e fica lembrado para a próxima. */
     fun setMuted(muted: Boolean) {
+        prefs.muted = muted
         publisher.setMuted(muted)
         ui.update { it.copy(muted = muted) }
     }
