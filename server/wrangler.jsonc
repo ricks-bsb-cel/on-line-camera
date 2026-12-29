@@ -21,5 +21,6 @@
   }
   // Segredos, definidos no painel do Cloudflare (nunca aqui; o repositório é público):
   //   SFU_APP_ID, SFU_APP_TOKEN, OWNER_KEY
+  //   opcionais, um por aparelho extra com link próprio: OWNER_KEY_2 até OWNER_KEY_9
   //   opcionais, para redes restritas: TURN_KEY_ID, TURN_KEY_TOKEN
 }

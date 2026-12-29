@@ -79,6 +79,12 @@ export class Room extends DurableObject<Env> {
     return (await this.ctx.storage.get<string[]>("push")) ?? [];
   }
 
+  /** O Worker informa no cabeçalho qual das transmissões é esta; o número vai no fim do link. */
+  private linkBase(req: Request, url: URL) {
+    const suffix = req.headers.get("X-Channel") ?? "";
+    return (token: string) => `${url.origin}/v/${token}${suffix}`;
+  }
+
   private live() {
     return this.ctx.storage.get<Broadcast>("live");
   }
@@ -145,7 +151,7 @@ export class Room extends DurableObject<Env> {
           await this.endBroadcast();
           return json({ ok: true });
         case "POST /api/owner/revoke":
-          return await this.revoke(url);
+          return await this.revoke(this.linkBase(req, url));
         case "POST /api/owner/kick":
           return await this.kick(await req.json());
       }
@@ -201,7 +207,7 @@ export class Room extends DurableObject<Env> {
     await this.ctx.storage.put("origin", url.origin);
     await this.ctx.storage.deleteAlarm();
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
-    this.send(ws, { type: "hello", link: `${url.origin}/v/${token}`, live: !!live, iceServers });
+    this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, iceServers });
     await this.presence();
     return res;
   }
@@ -262,13 +268,13 @@ export class Room extends DurableObject<Env> {
     this.broadcast("owner", { type: "live", live: false });
   }
 
-  private async revoke(url: URL): Promise<Response> {
+  private async revoke(linkFor: (token: string) => string): Promise<Response> {
     const token = randomToken();
     await this.ctx.storage.put("token", token);
     // Quem tinha o link antigo também deixa de ser avisado.
     await this.ctx.storage.delete("push");
     await Promise.all(this.sockets("viewer").map((v) => this.drop(v.ws, v.conn, CLOSE.REVOKED, "Link revogado")));
-    const link = `${url.origin}/v/${token}`;
+    const link = linkFor(token);
     this.broadcast("owner", { type: "link", link });
     await this.presence();
     return json({ link });

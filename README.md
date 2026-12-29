@@ -31,6 +31,7 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 | `SFU_APP_ID` | ID do app em Realtime > SFU |
 | `SFU_APP_TOKEN` | "App Secret" do mesmo app |
 | `OWNER_KEY` | Chave do transmissor, gerada pelo app em Ajustes (mínimo de 16 caracteres) |
+| `OWNER_KEY_2` a `OWNER_KEY_9` | Opcionais: chave de cada aparelho extra. Cada uma tem link, conversa e espectadores próprios |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
 
 O limite de espectadores é `MAX_VIEWERS`, em `server/wrangler.jsonc`.

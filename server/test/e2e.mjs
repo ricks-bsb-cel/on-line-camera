@@ -14,6 +14,7 @@ import { startFakeSfu } from "./fake-sfu.mjs";
 const PORT = 8799, SFU_PORT = 8798, PUSH_PORT = 8797;
 const BASE = `http://localhost:${PORT}`;
 const KEY = "chave-de-teste-0123456789";
+const KEY2 = "segunda-chave-de-teste-0123";
 const SHOTS = process.env.SHOTS;
 const AUTH = { Authorization: `Bearer ${KEY}` };
 
@@ -39,7 +40,7 @@ const pushServer = createServer((req, res) => {
 const state = mkdtempSync(pathJoin(tmpdir(), "olc-"));
 const vars = {
   SFU_BASE: `http://127.0.0.1:${SFU_PORT}/v1`, SFU_APP_ID: "app-teste", SFU_APP_TOKEN: "token-teste",
-  OWNER_KEY: KEY, MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
+  OWNER_KEY: KEY, OWNER_KEY_2: KEY2, MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
 };
 const wrangler = spawn(
   "npx",
@@ -211,6 +212,27 @@ try {
   await davi.evaluate(() => { RTCPeerConnection.prototype.close = () => {}; });
   const davisSub = [...sfu.stats.sessions.values()].filter((s) => s.subs.size).length;
   assert.equal(davisSub, 3);
+  // --- Segundo aparelho, com chave própria ---
+  const inbox2 = [];
+  const auth2 = { Authorization: `Bearer ${KEY2}` };
+  const owner2 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });
+  owner2.on("message", (d) => inbox2.push(JSON.parse(d)));
+  const hello2 = await until("hello do segundo aparelho", () => inbox2.find((m) => m.type === "hello"));
+  assert.match(hello2.link, /\/v\/[\w-]{22}2$/);
+  assert.equal(hello2.live, false, "a transmissão do primeiro não aparece no segundo");
+  await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: auth2 });
+  assert.notEqual(last("live").live, false, "pausar o segundo não pausa o primeiro");
+  const outro = await join("Outro", hello2.link);
+  const people2 = () => inbox2.findLast((m) => m.type === "presence")?.viewers.map((v) => v.name) ?? [];
+  await until("espectador do segundo", () => people2().includes("Outro"));
+  assert.ok(!people().includes("Outro"));
+  await outro.fill("#text", "só no segundo"); await outro.press("#text", "Enter");
+  await until("chat do segundo", () => inbox2.some((m) => m.type === "chat" && m.text === "só no segundo"));
+  assert.ok(!inbox.some((m) => m.text === "só no segundo"));
+  assert.equal((await fetch(`${hello2.link}/app.webmanifest`).then((r) => r.json())).id, "/2");
+  await gate(await join("Curioso", hello2.link.slice(0, -1)), "Este link não vale mais");
+  step("segundo aparelho: link, pessoas, conversa e pausa separados do primeiro");
+
   const { link: link2 } = await post("revoke");
   assert.notEqual(link2, link);
   for (const p of [ana, caio, davi]) await gate(p, "Este link não vale mais");
@@ -218,6 +240,12 @@ try {
   assert.ok(sfu.stats.forced >= forced + 3);
   assert.deepEqual(people(), []);
   assert.equal(last("presence").alerts, 0, "o link antigo leva junto os avisos");
+  assert.deepEqual(people2(), ["Outro"], "revogar um link não mexe no outro");
+  const novo2 = await fetch(`${BASE}/api/owner/revoke`, { method: "POST", headers: auth2 }).then((r) => r.json());
+  assert.match(novo2.link, /\/v\/[\w-]{22}2$/);
+  assert.notEqual(novo2.link, hello2.link);
+  await until("segundo revogado", () => people2().length === 0);
+  owner2.terminate();
   step("revogar derruba todos na hora e corta o vídeo no servidor");
 
   await gate(await join("Ana"), "Este link não vale mais");

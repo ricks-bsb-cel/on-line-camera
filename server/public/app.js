@@ -165,8 +165,13 @@ let wantAlert = false;
 async function syncPush(key) {
   if (!canPush || Notification.permission !== "granted") return;
   try {
-    const reg = await navigator.serviceWorker.register("/sw.js");
-    await navigator.serviceWorker.ready;
+    // Links terminados em número são de outro aparelho: registro próprio, para um não tomar o aviso do outro.
+    const own = /^[\w-]{22}[2-9]$/.test(token);
+    const reg = await navigator.serviceWorker.register("/sw.js", { scope: own ? location.pathname : "/" });
+    const worker = reg.active ?? reg.waiting ?? reg.installing;
+    if (worker && worker.state !== "activated") {
+      await new Promise((ok) => worker.addEventListener("statechange", () => worker.state === "activated" && ok()));
+    }
     let sub = await reg.pushManager.getSubscription();
     if (!wantAlert) {
       if (sub) send({ type: "push", endpoint: sub.endpoint, on: false });
@@ -177,7 +182,7 @@ async function syncPush(key) {
     const current = sub?.options.applicationServerKey && new Uint8Array(sub.options.applicationServerKey);
     if (sub && String(current) !== String(raw)) { await sub.unsubscribe(); sub = null; }
     sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
-    await (await caches.open("convite")).put("/link", new Response(location.pathname));
+    if (!own) await (await caches.open("convite")).put("/link", new Response(location.pathname));
     send({ type: "push", endpoint: sub.endpoint, on: true });
   } catch (e) {
     console.error(e);
