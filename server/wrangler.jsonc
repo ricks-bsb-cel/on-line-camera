@@ -11,6 +11,7 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*", "/v/*", "/admin"]
   },
+  "version_metadata": { "binding": "VERSION" },
   "durable_objects": {
     "bindings": [{ "name": "ROOM", "class_name": "Room" }, { "name": "REGISTRY", "class_name": "Registry" }, { "name": "RELEASE", "class_name": "Release" }]
   },

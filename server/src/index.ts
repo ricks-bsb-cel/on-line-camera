@@ -5,6 +5,7 @@ export { Registry, Release, Room };
 
 export interface Env {
   ASSETS: Fetcher;
+  VERSION: WorkerVersionMetadata;
   ROOM: DurableObjectNamespace<Room>;
   RELEASE: DurableObjectNamespace<Release>;
   REGISTRY: DurableObjectNamespace<Registry>;
@@ -108,6 +109,9 @@ export default {
       url.searchParams.set("t", token);
       return room(id).fetch(new Request(url, req));
     }
+
+    // Confere o que está no ar: mexer nas chaves pelo painel também cria uma versão.
+    if (url.pathname === "/api/version") return json({ id: env.VERSION.id, at: env.VERSION.timestamp });
 
     if (url.pathname === "/admin") {
       const page = await env.ASSETS.fetch(req);
