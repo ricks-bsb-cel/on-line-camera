@@ -44,6 +44,7 @@ data class UiState(
     /** Quantos navegadores recebem o aviso de início. */
     val alerts: Int = 0,
     val hearts: Int = 0,
+    val remote: Boolean = false,
     val chat: List<Entry> = emptyList(),
     val stats: LiveStats? = null,
     val notice: String? = null,
@@ -73,7 +74,7 @@ class Studio(private val context: Context) {
         )
     }
 
-    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera, muted = prefs.muted))
+    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera, muted = prefs.muted, remote = prefs.remote))
     val state = ui.asStateFlow()
 
     // Fila única: grava na ordem dos acontecimentos, sem travar a tela.
@@ -147,7 +148,7 @@ class Studio(private val context: Context) {
 
     /** Chamado quando a tela fecha de vez. No ar, tudo continua pelo serviço. */
     fun stopIfIdle() {
-        if (!started || ui.value.live != Live.OFF) return
+        if (!started || ui.value.live != Live.OFF || prefs.remote) return
         started = false
         context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         network = null
@@ -162,6 +163,10 @@ class Studio(private val context: Context) {
 
     /** Fora do ar, a câmera do celular só fica aberta com o app na tela. */
     fun visible(yes: Boolean) {
+        onScreen = yes
+        // Só com o app na tela o Android deixa entrar em espera.
+        if (yes && prefs.remote) LiveService.start(context)
+        tellRemote()
         if (!prefs.phoneCamera) return
         if (yes) startCamera() else if (ui.value.live == Live.OFF) phone.stop()
     }
@@ -178,6 +183,58 @@ class Studio(private val context: Context) {
         chooseMicrophone()
         // O serviço precisa declarar o uso da câmera do celular enquanto a tela está aberta.
         if (ui.value.live != Live.OFF) LiveService.start(context)
+    }
+
+    // ---------- Controle de longe ----------
+
+    private var onScreen = false
+    private var remoteStart: Job? = null
+
+    fun setRemote(yes: Boolean) {
+        if (yes == prefs.remote) return
+        prefs.remote = yes
+        if (!yes) remoteStart?.cancel()
+        refreshService()
+        tellRemote()
+        ui.update { it.copy(remote = yes) }
+    }
+
+    fun serviceChanged() = tellRemote()
+
+    private fun refreshService() {
+        if (ui.value.live != Live.OFF || prefs.remote) LiveService.start(context) else LiveService.stop(context)
+    }
+
+    /** Conta ao servidor se o administrador pode ligar a transmissão agora. */
+    private fun tellRemote() {
+        val ready = prefs.remote && granted(Manifest.permission.CAMERA) && (onScreen || LiveService.active)
+        if (ui.value.online) socket?.send(JSONObject().put("type", "remote").put("start", ready).toString())
+    }
+
+    private fun onCommand(on: Boolean) {
+        remoteStart?.cancel()
+        if (!on) {
+            if (ui.value.live == Live.OFF) return
+            record(Kind.INFO, "O administrador parou a transmissão")
+            return pause()
+        }
+        if (!prefs.remote || ui.value.live != Live.OFF) return
+        remoteStart = scope.launch {
+            startCamera()
+            val ready = withTimeoutOrNull(20_000) { ui.first { it.camera is CameraState.Running } }
+            if (ready == null) {
+                record(Kind.INFO, "O administrador tentou ligar a transmissão, mas a câmera não abriu")
+                return@launch restCamera()
+            }
+            record(Kind.INFO, "O administrador ligou a transmissão")
+            LiveService.warnRemote(context)
+            goLive()
+        }
+    }
+
+    /** Fora do ar e fora da tela, a câmera do celular fica fechada. */
+    private fun restCamera() {
+        if (prefs.phoneCamera && !onScreen && ui.value.live == Live.OFF) phone.stop()
     }
 
     fun flipCamera() {
@@ -200,7 +257,10 @@ class Studio(private val context: Context) {
         }
     }
 
-    fun onCameraPermission() = startCamera()
+    fun onCameraPermission() {
+        startCamera()
+        tellRemote()
+    }
 
     /** Liberado no meio da transmissão, o microfone só entra refazendo a conexão. */
     fun onMicrophonePermission() {
@@ -278,6 +338,8 @@ class Studio(private val context: Context) {
     }
 
     private fun retryLater(e: ServerException?) {
+        // Desativada pelo administrador: não adianta continuar no ar.
+        if (e?.status == 403 && ui.value.live != Live.OFF) pause()
         ui.update { it.copy(online = false, serverError = e?.message ?: "Sem conexão com o servidor. Tentando de novo.") }
         socketRetry = scope.launch {
             // Recusa do servidor não se resolve insistindo rápido.
@@ -317,6 +379,7 @@ class Studio(private val context: Context) {
                 socketDelay = 1000
                 iceServers = m.optJSONArray("iceServers") ?: JSONArray()
                 ui.update { it.copy(online = true, serverError = null, link = m.getString("link")) }
+                tellRemote()
                 // O app foi fechado no meio de uma transmissão: encerra a que ficou pendurada.
                 if (m.optBoolean("live") && ui.value.live == Live.OFF) scope.launch { runCatching { api.post("pause") } }
             }
@@ -333,6 +396,7 @@ class Studio(private val context: Context) {
                 record(if (mine) Kind.SENT else Kind.RECEIVED, m.getString("text"), if (mine) "" else m.getString("name"), m.getString("id"))
             }
             "heart" -> if (onAirSince > 0) ui.update { it.copy(hearts = it.hearts + 1) }
+            "command" -> onCommand(m.optBoolean("live"))
             "notice" -> notice(m.getString("text"))
         }
     }
@@ -386,7 +450,8 @@ class Studio(private val context: Context) {
         publisher.close()
         markEnd()
         ui.update { it.copy(live = Live.OFF, stats = null) }
-        LiveService.stop(context)
+        refreshService()
+        restCamera()
         scope.launch { attempt("Os espectadores podem demorar a ver a pausa") { api.post("pause") } }
     }
 

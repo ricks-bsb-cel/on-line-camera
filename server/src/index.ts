@@ -1,5 +1,5 @@
 import { Registry } from "./registry";
-import { clean, Room } from "./room";
+import { BLOCKED, clean, Room } from "./room";
 import { Release } from "./release";
 export { Registry, Release, Room };
 
@@ -18,6 +18,8 @@ export interface Env {
   MAX_DEVICES?: string;
   /** Senha do download do app na página inicial. */
   DOWNLOAD_PASSWORD?: string;
+  /** Senha da página /admin. */
+  ADMIN_PASSWORD?: string;
   /** SHA-256 da chave de quem publica versões novas do app. */
   RELEASE_HASH?: string;
   /** Só nos testes: origem extra aceita para notificações. */
@@ -59,6 +61,10 @@ async function deviceId(key: string): Promise<string> {
   return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_");
 }
 
+export function roomFor(env: Env, id: string) {
+  return env.ROOM.get(env.ROOM.idFromName(id ? `cel-${id}` : "main"));
+}
+
 function splitToken(given: string): { id: string; token: string } {
   return given.length === 30 ? { id: given.slice(0, 8), token: given.slice(8) } : { id: "", token: given };
 }
@@ -66,7 +72,7 @@ function splitToken(given: string): { id: string; token: string } {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    const room = (id: string) => env.ROOM.get(env.ROOM.idFromName(id ? `cel-${id}` : "main"));
+    const room = (id: string) => roomFor(env, id);
 
     // Permite instalar o próprio convite na tela de início, que é o que o iPhone exige para notificar.
     const app = url.pathname.match(/^\/v\/([\w-]{1,64})\/app\.webmanifest$/);
@@ -103,6 +109,17 @@ export default {
       return room(id).fetch(new Request(url, req));
     }
 
+    if (url.pathname === "/admin") {
+      const page = await env.ASSETS.fetch(req);
+      const res = new Response(page.body, page);
+      for (const [k, v] of Object.entries(PAGE_HEADERS)) res.headers.set(k, v);
+      return res;
+    }
+
+    if (url.pathname.startsWith("/api/admin/")) {
+      return env.REGISTRY.get(env.REGISTRY.idFromName("main")).fetch(req);
+    }
+
     if (url.pathname === "/api/app" || url.pathname.startsWith("/api/app/")) {
       return env.RELEASE.get(env.RELEASE.idFromName("main")).fetch(req);
     }
@@ -133,8 +150,9 @@ export default {
           if (!env.INSTALL_HASH || !(await sameSecret(hash, env.INSTALL_HASH))) {
             return json({ error: "Esta versão do app não pode mais cadastrar celulares. Instale a mais nova." }, 403);
           }
-          const added = await env.REGISTRY.get(env.REGISTRY.idFromName("main")).add(id, name);
-          if (!added) return json({ error: "O limite de celulares cadastrados foi atingido." }, 403);
+          if (await room(id).isBlocked()) return json({ error: BLOCKED }, 403);
+          const refused = await env.REGISTRY.get(env.REGISTRY.idFromName("main")).add(id, name);
+          if (refused) return json({ error: refused }, 403);
         }
         await room(id).enroll(name);
         return json({ ok: true });

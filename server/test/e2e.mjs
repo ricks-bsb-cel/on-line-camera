@@ -42,7 +42,7 @@ const pushServer = createServer((req, res) => {
 const state = mkdtempSync(pathJoin(tmpdir(), "olc-"));
 const vars = {
   SFU_BASE: `http://127.0.0.1:${SFU_PORT}/v1`, SFU_APP_ID: "app-teste", SFU_APP_TOKEN: "token-teste",
-  OWNER_KEY: KEY, DOWNLOAD_PASSWORD: "senha-do-app", RELEASE_HASH: createHash("sha256").update("publicador").digest("hex"), MAX_DEVICES: "1", INSTALL_HASH: createHash("sha256").update(CODE).digest("hex"), MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
+  OWNER_KEY: KEY, DOWNLOAD_PASSWORD: "senha-do-app", ADMIN_PASSWORD: "senha-admin", RELEASE_HASH: createHash("sha256").update("publicador").digest("hex"), MAX_DEVICES: "1", INSTALL_HASH: createHash("sha256").update(CODE).digest("hex"), MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
 };
 const wrangler = spawn(
   "npx",
@@ -278,11 +278,65 @@ try {
   assert.deepEqual(people(), []);
   assert.equal(last("presence").alerts, 0, "o link antigo leva junto os avisos");
   assert.deepEqual(people2(), ["Outro"], "revogar um link não mexe no outro");
+
+  // --- Administração ---
+  assert.equal((await fetch(`${BASE}/api/admin/cameras`)).status, 401);
+  assert.equal((await fetch(`${BASE}/api/admin/login`, { method: "POST", headers: { Origin: "https://outro.site" }, body: '{"password":"senha-admin"}' })).status, 403);
+  const admin = await (await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2 })).newPage();
+  admin.on("pageerror", (e) => errors.push(String(e)));
+  admin.on("dialog", (d) => d.accept());
+  await admin.goto(`${BASE}/admin`);
+  await admin.fill("#password", "errada"); await admin.click("#login button");
+  await until("senha errada no admin", async () => (await admin.textContent("#login-error")) === "Senha incorreta");
+  await admin.fill("#password", "senha-admin"); await admin.click("#login button");
+  const row = (name) => admin.locator("#cameras li", { hasText: name });
+  const says = (name, text) => until(`${name}: ${text}`, async () => {
+    if ((await row(name).count()) && (await row(name).textContent()).includes(text)) return true;
+    await admin.click("#refresh");
+    return false;
+  });
+  await says("Sala", "Ao vivo"); await says("Quintal da Lu", "1 pessoa esperando");
+  const [tv] = await Promise.all([admin.waitForEvent("popup"), row("Sala").getByText("Assistir").click()]);
+  tv.on("pageerror", (e) => errors.push(String(e)));
+  await playing(tv);
+  await until("administrador visível para quem transmite", () => people().includes("Administrador"));
+  await tv.close();
+  assert.equal(await row("Quintal da Lu").getByText("Ligar transmissão").count(), 0, "sem autorização do dono, não há botão");
+  owner2.send(JSON.stringify({ type: "remote", start: true }));
+  await says("Quintal da Lu", "Ligar transmissão");
+  if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin.png") });
+  await row("Quintal da Lu").getByText("Ligar transmissão").click();
+  await until("ordem de ligar", () => inbox2.some((m) => m.type === "command" && m.live === true));
+  assert.ok(!inbox.some((m) => m.type === "command"), "a ordem vai só para aquela câmera");
+  await row("Quintal da Lu").getByText("Desativar").click();
+  await says("Quintal da Lu", "Desativada");
+  await gate(outro, "Este link não vale mais");
+  await until("app derrubado", () => owner2.readyState === WebSocket.CLOSED);
+  assert.equal((await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: auth2 })).status, 403);
+  assert.equal(await register(KEY2, { name: "Quintal da Lu", code: CODE }), 403, "recadastrar não contorna");
+  assert.equal(last("live").live, true, "a outra câmera segue no ar");
+  if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin2.png") });
+  await row("Quintal da Lu").getByText("Reativar").click();
+  await says("Quintal da Lu", "Desligada");
+  const owner3 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });
+  const back = await new Promise((r) => owner3.once("message", (d) => r(JSON.parse(d))));
+  assert.equal(back.link, hello2.link, "reativar mantém o link");
+  step("admin: senha, lista, assistir, desativar corta tudo e reativar mantém o link");
   const novo2 = await fetch(`${BASE}/api/owner/revoke`, { method: "POST", headers: auth2 }).then((r) => r.json());
   assert.match(novo2.link, /\/v\/[\w-]{30}$/);
   assert.notEqual(novo2.link, hello2.link);
-  await until("segundo revogado", () => people2().length === 0);
-  owner2.terminate();
+  owner3.close();
+  await says("Quintal da Lu", "Desligada");
+  await admin.click("#pause"); await until("pausado", () => admin.isChecked("#pause"));
+  await row("Quintal da Lu").getByText("Excluir").click();
+  await until("câmera excluída", async () => (await row("Quintal da Lu").count()) === 0);
+  assert.equal(await register(KEY2, { name: "Volta", code: CODE }), 403, "cadastros pausados");
+  assert.equal(await register(KEY, { name: "Sala" }), 200, "pausa não afeta quem já existe");
+  await admin.click("#pause"); await until("liberado", async () => !(await admin.isChecked("#pause")));
+  assert.equal(await register(KEY2, { name: "Volta", code: CODE }), 200);
+  await admin.click("#logout");
+  await until("saiu", () => admin.isVisible("#login"));
+  step("admin: excluir abre vaga e pausar barra só cadastros novos");
   step("revogar derruba todos na hora e corta o vídeo no servidor");
 
   await gate(await join("Ana"), "Este link não vale mais");

@@ -171,7 +171,7 @@ const canPush = "serviceWorker" in navigator && "PushManager" in window && "Noti
 let wantAlert = false;
 
 async function syncPush(key) {
-  if (!canPush || Notification.permission !== "granted") return;
+  if (!canPush || Notification.permission !== "granted" || location.hash === "#admin") return;
   try {
     // Um registro por câmera, para o aviso de uma não tomar o lugar do de outra. Só a original usa a raiz.
     const own = token.length === 30;
@@ -402,6 +402,14 @@ if (token) {
   } catch {}
   $("alert-row").hidden = !canPush || (isApple && !installed) || Notification.permission === "denied";
   $("ios-open").hidden = !isApple || installed;
+  if (location.hash === "#admin") {
+    // Vindo da página de administração: entra direto e aparece com esse nome para quem transmite.
+    name = "Administrador";
+    $("gate").hidden = true;
+    $("room").hidden = false;
+    cover("Entrando");
+    connect();
+  }
   fetch(`/api/camera?t=${encodeURIComponent(token)}`).then((r) => r.json()).then((r) => camera || showCamera(r.name)).catch(() => {});
 } else {
   downloadPage();

@@ -32,6 +32,7 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 | `SFU_APP_TOKEN` | "App Secret" do mesmo app |
 | `OWNER_KEY` | Opcional: chave do primeiro celular, de antes do cadastro automático; mantém o link antigo dele |
 | `DOWNLOAD_PASSWORD` | Senha do download do app na página inicial (mínimo de 8 caracteres). Sem ela, o download fica fechado |
+| `ADMIN_PASSWORD` | Senha da página `/admin`, que lista, desativa e exclui câmeras (mínimo de 8 caracteres) |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
 
 Cada celular se cadastra sozinho na primeira abertura do app e ganha link, conversa e espectadores próprios.

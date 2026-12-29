@@ -81,6 +81,11 @@ class Prefs(context: Context) {
         get() = p.getString("name", "")!!
         set(v) = p.edit().putString("name", v.trim()).apply()
 
+    /** O dono deste celular autoriza o administrador a ligar a transmissão de longe. */
+    var remote: Boolean
+        get() = p.getBoolean("remote", false)
+        set(v) = p.edit().putBoolean("remote", v).apply()
+
     /** O que o servidor já conhece deste celular; se algo mudar, o app se cadastra de novo. */
     val identity get() = "$server|$key|$name"
     var registered: String

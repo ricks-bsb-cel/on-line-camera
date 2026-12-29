@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -468,6 +469,19 @@ class MainActivity : ComponentActivity() {
                 Choice("Automática", mode == null) { mode = null }
                 s.modes.forEach { m -> Choice(m.label, mode == m.id) { mode = m.id } }
                 if (s.modes.isEmpty()) Text("Conecte a câmera para ver os modos dela.", color = Muted, fontSize = 13.sp)
+
+                Heading("Controle de longe")
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(s.remote, role = Role.Switch, onValueChange = studio::setRemote),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Deixar o administrador ligar a transmissão", Modifier.weight(1f).padding(end = 12.dp))
+                    Switch(s.remote, null)
+                }
+                Text(
+                    "O administrador poderá ligar a câmera e o som deste celular quando quiser, mesmo com a tela apagada. Uma notificação fica visível enquanto isso for possível, e outra avisa quando ele ligar. Gasta mais bateria: prefira deixar na tomada.",
+                    color = Muted, fontSize = 13.sp,
+                )
 
                 Heading("Conversa e histórico")
                 Text("Ficam guardados só neste celular, inclusive depois de fechar o app.", color = Muted, fontSize = 13.sp)

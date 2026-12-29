@@ -5,7 +5,7 @@ import { Sfu, SfuError, type Sdp } from "./sfu";
 
 interface Broadcast {
   sessionId: string;
-  tracks: { trackName: string; kind: "audio" | "video" }[];
+  tracks: { trackName: string; kind: "audio" | "video"; mid?: string }[];
 }
 
 /** Estado de cada conexão; sobrevive à hibernação do Durable Object. */
@@ -16,9 +16,12 @@ interface Conn {
   token: string;
   lastChat: number;
   sfu?: { sessionId: string; mids: string[] };
+  /** Só no transmissor: aceita ordens, e se o dono deixa ligar a transmissão de longe agora. */
+  remote?: { start: boolean };
 }
 
 export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } as const;
+export const BLOCKED = "Esta câmera foi desativada pelo administrador.";
 /** Tolerância para o celular trocar de rede sem encerrar a transmissão. */
 const OWNER_GRACE_MS = 30_000;
 const MAX_CHAT = 500;
@@ -98,6 +101,61 @@ export class Room extends DurableObject<Env> {
     return token && token === given ? ((await this.ctx.storage.get<string>("name")) ?? "") : "";
   }
 
+  // ---------- Administração ----------
+
+  async isBlocked(): Promise<boolean> {
+    return !!(await this.ctx.storage.get("blocked"));
+  }
+
+  async status() {
+    return {
+      name: (await this.ctx.storage.get<string>("name")) ?? "",
+      online: this.sockets("owner").length > 0,
+      live: !!(await this.live()),
+      viewers: this.sockets("viewer").length,
+      blocked: await this.isBlocked(),
+      token: await this.ctx.storage.get<string>("token"),
+      remote: this.sockets("owner").find((o) => o.conn.remote)?.conn.remote ?? null,
+    };
+  }
+
+  /** Pede ao celular para ligar ou parar; falso se ele não aceita. Quem decide ligar é o app, pela opção do dono. */
+  command(on: boolean): boolean {
+    const hit = this.sockets("owner").filter((o) => (on ? o.conn.remote?.start : o.conn.remote));
+    for (const { ws } of hit) this.send(ws, { type: "command", live: on });
+    return hit.length > 0;
+  }
+
+  /** Desativada: encerra a transmissão, derruba todos e recusa novas entradas. O link é guardado. */
+  async setBlocked(on: boolean) {
+    if (!on) return void (await this.ctx.storage.delete("blocked"));
+    await this.ctx.storage.put("blocked", true);
+    await this.shut("Câmera desativada");
+  }
+
+  /** Apaga uma câmera desligada; falso se ela estiver em uso ou desativada. */
+  async wipe(): Promise<boolean> {
+    if (this.sockets("owner").length || (await this.live()) || (await this.isBlocked())) return false;
+    await this.shut("Câmera excluída");
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    return true;
+  }
+
+  private async shut(reason: string) {
+    const live = await this.live();
+    await this.endBroadcast();
+    for (const { ws } of this.sockets("owner")) {
+      try {
+        ws.close(1000, reason);
+      } catch {}
+    }
+    await Promise.all(this.sockets("viewer").map((v) => this.drop(v.ws, v.conn, CLOSE.REVOKED, reason)));
+    // Corta também a entrada do vídeo do celular, que pode continuar enviando.
+    const mids = live?.tracks.flatMap((t) => (t.mid != null ? [t.mid] : [])) ?? [];
+    if (live && mids.length) await this.stopMedia({ sfu: { sessionId: live.sessionId, mids } });
+  }
+
   private live() {
     return this.ctx.storage.get<Broadcast>("live");
   }
@@ -156,6 +214,7 @@ export class Room extends DurableObject<Env> {
         if (req.headers.get("X-Room") && !(await this.ctx.storage.get("name"))) {
           return json({ error: "Celular não cadastrado" }, 401);
         }
+        if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
       }
       switch (`${req.method} ${url.pathname}`) {
         case "GET /api/watch":
@@ -204,6 +263,7 @@ export class Room extends DurableObject<Env> {
     const given = url.searchParams.get("t") ?? "";
     // Sala que nunca foi aberta por um celular: recusa sem gravar nada.
     if (!(await this.ctx.storage.get("token"))) return this.reject(CLOSE.INVALID, "Link inválido");
+    if (await this.isBlocked()) return this.reject(CLOSE.INVALID, "Câmera desativada");
     const camera = (await this.ctx.storage.get<string>("name")) ?? "";
     const iceServers = await this.iceServers();
     const live = await this.live();
@@ -228,6 +288,8 @@ export class Room extends DurableObject<Env> {
     const live = await this.live();
     await this.ctx.storage.put("origin", url.origin);
     await this.ctx.storage.deleteAlarm();
+    // Conferido de novo: a desativação pode ter chegado durante as consultas acima.
+    if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
     this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, iceServers });
     await this.presence();
@@ -245,7 +307,7 @@ export class Room extends DurableObject<Env> {
       tracks.map(({ mid, trackName }) => ({ location: "local" as const, mid, trackName })),
       { type: "offer", sdp: body.sdp },
     );
-    const pending: Broadcast = { sessionId, tracks: tracks.map(({ trackName, kind }) => ({ trackName, kind })) };
+    const pending: Broadcast = { sessionId, tracks: tracks };
     await this.ctx.storage.put("pending", pending);
     return json({ sessionId, sdp: sdp.sdp });
   }
@@ -316,7 +378,7 @@ export class Room extends DurableObject<Env> {
     await this.stopMedia(conn);
   }
 
-  private async stopMedia(conn: Conn) {
+  private async stopMedia(conn: Pick<Conn, "sfu">) {
     if (!conn.sfu) return;
     try {
       await this.sfu.forceClose(conn.sfu.sessionId, conn.sfu.mids);
@@ -339,6 +401,9 @@ export class Room extends DurableObject<Env> {
     const conn = ws.deserializeAttachment() as Conn;
     if (msg?.type === "chat") return this.chat(ws, conn, msg.text);
     if (msg?.type === "heart") return this.heart(ws, conn);
+    if (conn.role === "owner" && msg?.type === "remote") {
+      return ws.serializeAttachment({ ...conn, remote: { start: msg.start === true } } satisfies Conn);
+    }
     if (conn.role !== "viewer") return;
     if (msg?.type === "push") return this.setPush(ws, conn, msg.endpoint, msg.on !== false);
     if (msg?.type === "subscribe") return this.subscribe(ws, conn, Number(msg.n) || 0);
