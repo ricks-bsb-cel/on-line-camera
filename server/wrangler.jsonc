@@ -12,17 +12,20 @@
     "run_worker_first": ["/api/*", "/v/*"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "ROOM", "class_name": "Room" }, { "name": "REGISTRY", "class_name": "Registry" }]
+    "bindings": [{ "name": "ROOM", "class_name": "Room" }, { "name": "REGISTRY", "class_name": "Registry" }, { "name": "RELEASE", "class_name": "Release" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Registry"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Registry"] }, { "tag": "v3", "new_sqlite_classes": ["Release"] }],
   "vars": {
     "MAX_VIEWERS": "20",
     // Celulares que podem se cadastrar. Para barrar novas instalações, troque o código do app e este resumo dele.
     "MAX_DEVICES": "50",
+    // Resumo da chave que publica versões do app para download (publish-app.mjs).
+    "RELEASE_HASH": "930023967b8dfae2f297d793edc7f67685c4679e1139a77de867c7e93a5e3ce6",
     "INSTALL_HASH": "24ae8b4fc7b49153efa69d11059753af33e7824858e1cb1f37bd94db8967b613",
     "SFU_BASE": "https://rtc.live.cloudflare.com/v1"
   }
   // Segredos, definidos no painel do Cloudflare (nunca aqui; o repositório é público):
   //   SFU_APP_ID, SFU_APP_TOKEN, OWNER_KEY
+  //   DOWNLOAD_PASSWORD: senha do download do app, mínimo de 8 caracteres
   //   opcionais, para redes restritas: TURN_KEY_ID, TURN_KEY_TOKEN
 }

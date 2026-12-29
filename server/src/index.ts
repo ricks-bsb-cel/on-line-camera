@@ -1,10 +1,12 @@
 import { Registry } from "./registry";
 import { clean, Room } from "./room";
-export { Registry, Room };
+import { Release } from "./release";
+export { Registry, Release, Room };
 
 export interface Env {
   ASSETS: Fetcher;
   ROOM: DurableObjectNamespace<Room>;
+  RELEASE: DurableObjectNamespace<Release>;
   REGISTRY: DurableObjectNamespace<Registry>;
   MAX_VIEWERS: string;
   SFU_BASE: string;
@@ -14,6 +16,10 @@ export interface Env {
   /** SHA-256 do código que vai dentro do app; só quem tem o app consegue cadastrar um celular. */
   INSTALL_HASH?: string;
   MAX_DEVICES?: string;
+  /** Senha do download do app na página inicial. */
+  DOWNLOAD_PASSWORD?: string;
+  /** SHA-256 da chave de quem publica versões novas do app. */
+  RELEASE_HASH?: string;
   /** Só nos testes: origem extra aceita para notificações. */
   PUSH_TEST_ORIGIN?: string;
   TURN_KEY_ID?: string;
@@ -33,13 +39,13 @@ export function json(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-async function sameSecret(a: string, b: string): Promise<boolean> {
+export async function sameSecret(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder();
   const [ha, hb] = await Promise.all([a, b].map((s) => crypto.subtle.digest("SHA-256", enc.encode(s))));
   return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
-async function sha256(text: string): Promise<Uint8Array> {
+export async function sha256(text: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
@@ -95,6 +101,10 @@ export default {
       const { id, token } = splitToken(url.searchParams.get("t") ?? "");
       url.searchParams.set("t", token);
       return room(id).fetch(new Request(url, req));
+    }
+
+    if (url.pathname === "/api/app" || url.pathname.startsWith("/api/app/")) {
+      return env.RELEASE.get(env.RELEASE.idFromName("main")).fetch(req);
     }
 
     // Nome da câmera, para quem abriu o link saber onde está entrando.

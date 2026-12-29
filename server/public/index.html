@@ -34,6 +34,25 @@
     </form>
   </main>
 
+  <main id="get" class="gate" hidden>
+    <form id="get-form" class="gate-box">
+      <h1>On-line Camera</h1>
+      <p id="get-text">Transmita ao vivo com seu celular Android. Cada um ganha o próprio link.</p>
+      <div id="get-fields">
+        <label for="password">Senha do download</label>
+        <input id="password" type="password" autocomplete="off" required>
+        <p id="get-error" class="error" role="alert" hidden></p>
+        <button type="submit" id="get-button">Baixar para Android</button>
+      </div>
+      <ol id="get-steps" class="steps" hidden>
+        <li>Quando terminar de baixar, toque no arquivo.</li>
+        <li>Se o Android pedir, permita instalar apps desta fonte.</li>
+        <li>Abra o app, dê um nome à câmera e envie seu link.</li>
+      </ol>
+      <p class="small">Recebeu um convite para assistir? Abra o link que enviaram: não precisa instalar nada.</p>
+    </form>
+  </main>
+
   <main id="ios" class="ios" hidden>
     <h1>No iPhone, faltam três toques</h1>
     <p>O iPhone só deixa enviar avisos de páginas que estão na Tela de Início.</p>

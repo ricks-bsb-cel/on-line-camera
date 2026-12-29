@@ -31,6 +31,7 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 | `SFU_APP_ID` | ID do app em Realtime > SFU |
 | `SFU_APP_TOKEN` | "App Secret" do mesmo app |
 | `OWNER_KEY` | Opcional: chave do primeiro celular, de antes do cadastro automático; mantém o link antigo dele |
+| `DOWNLOAD_PASSWORD` | Senha do download do app na página inicial (mínimo de 8 caracteres). Sem ela, o download fica fechado |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
 
 Cada celular se cadastra sozinho na primeira abertura do app e ganha link, conversa e espectadores próprios.
@@ -57,6 +58,12 @@ O APK sai em `android/app/build/outputs/apk/release/`. Para assinar com uma chav
 `android/keystore.properties` com `storeFile`, `storePassword`, `keyAlias` e `keyPassword`.
 No mesmo arquivo, `serverUrl` e `installCode` definem o servidor e o código de cadastro embutidos no app.
 Um APK assinado com outra chave só instala depois de remover o anterior.
+
+Para oferecer a versão nova na página inicial (o APK fica no Cloudflare, nunca no repositório):
+
+```bash
+cd server && RELEASE_TOKEN=... node publish-app.mjs https://servidor 0.6 app-release.apk
+```
 
 ## Limites conhecidos
 

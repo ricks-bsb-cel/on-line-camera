@@ -309,6 +309,39 @@ setInterval(() => {
   } else ws.send("ping");
 }, 20000);
 
+// ---------- Download do app (página inicial) ----------
+
+async function downloadPage() {
+  $("gate").hidden = true;
+  $("get").hidden = false;
+  document.title = "On-line Camera";
+  const app = await fetch("/api/app").then((r) => r.json()).catch(() => null);
+  if (isApple || !app?.ready) {
+    $("get-fields").hidden = true;
+    $("get-text").textContent = isApple
+      ? "O app de transmissão é só para Android. No iPhone dá para assistir, pelo link que você receber."
+      : "O download do app não está disponível agora.";
+    return;
+  }
+  $("get-button").textContent = `Baixar para Android (${Math.round(app.size / 1e6)} MB)`;
+  $("get-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("get-error").hidden = true;
+    $("get-button").disabled = true;
+    try {
+      const res = await fetch("/api/app/unlock", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      $("get-steps").hidden = false;
+      location.href = data.url;
+    } catch (err) {
+      $("get-error").textContent = err instanceof TypeError ? "Sem conexão. Tente de novo." : err.message;
+      $("get-error").hidden = false;
+    }
+    $("get-button").disabled = false;
+  });
+}
+
 // ---------- Ações ----------
 
 $("join").addEventListener("submit", (e) => {
@@ -371,5 +404,5 @@ if (token) {
   $("ios-open").hidden = !isApple || installed;
   fetch(`/api/camera?t=${encodeURIComponent(token)}`).then((r) => r.json()).then((r) => camera || showCamera(r.name)).catch(() => {});
 } else {
-  closeGate("Falta o convite", "Abra o link que você recebeu de quem está transmitindo.");
+  downloadPage();
 }

@@ -1,10 +1,11 @@
 // Ponta a ponta: servidor real (wrangler dev) + SFU de teste + navegadores.
 // Um navegador faz o papel do app Android, falando o mesmo protocolo.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { createHash, createPublicKey, verify } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join as pathJoin } from "node:path";
 import { chromium } from "playwright";
@@ -41,7 +42,7 @@ const pushServer = createServer((req, res) => {
 const state = mkdtempSync(pathJoin(tmpdir(), "olc-"));
 const vars = {
   SFU_BASE: `http://127.0.0.1:${SFU_PORT}/v1`, SFU_APP_ID: "app-teste", SFU_APP_TOKEN: "token-teste",
-  OWNER_KEY: KEY, MAX_DEVICES: "1", INSTALL_HASH: createHash("sha256").update(CODE).digest("hex"), MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
+  OWNER_KEY: KEY, DOWNLOAD_PASSWORD: "senha-do-app", RELEASE_HASH: createHash("sha256").update("publicador").digest("hex"), MAX_DEVICES: "1", INSTALL_HASH: createHash("sha256").update(CODE).digest("hex"), MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
 };
 const wrangler = spawn(
   "npx",
@@ -61,6 +62,32 @@ try {
   assert.equal((await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: { Authorization: "Bearer errada" } })).status, 401);
   step("sem a chave correta, ninguém controla a transmissão");
 
+  // --- Download do app ---
+  const apk = randomBytes(4_000_000);
+  writeFileSync(pathJoin(state, "app.apk"), apk);
+  const send = (token) => promisify(execFile)("node", ["publish-app.mjs", BASE, "9.9", pathJoin(state, "app.apk")], { env: { ...process.env, RELEASE_TOKEN: token } });
+  await assert.rejects(send("intruso"));
+  await send("publicador");
+  assert.equal((await fetch(`${BASE}/api/app/on-line-camera.apk`)).status, 403);
+  assert.equal((await fetch(`${BASE}/api/app/on-line-camera.apk?k=${Date.now() + 60000}.${"0".repeat(64)}`)).status, 403);
+  browser = await chromium.launch({
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns"],
+  });
+  const home = await (await browser.newContext({ viewport: { width: 375, height: 667 } })).newPage();
+  await home.goto(BASE);
+  await home.fill("#password", "errada"); await home.click("#get-button");
+  await until("senha recusada", async () => (await home.textContent("#get-error")) === "Senha incorreta");
+  await home.screenshot({ path: SHOTS ? pathJoin(SHOTS, "baixar.png") : undefined });
+  await home.fill("#password", "senha-do-app");
+  const [file] = await Promise.all([home.waitForEvent("download"), home.click("#get-button")]);
+  assert.equal(file.suggestedFilename(), "on-line-camera-9.9.apk");
+  assert.ok(readFileSync(await file.path()).equals(apk), "o arquivo chega idêntico");
+  if (SHOTS) await home.screenshot({ path: pathJoin(SHOTS, "baixou.png") });
+  const guess = (password) => fetch(`${BASE}/api/app/unlock`, { method: "POST", body: JSON.stringify({ password }) }).then((r) => r.status);
+  for (let i = 0; i < 8; i++) assert.equal(await guess("chute"), 401);
+  assert.equal(await guess("senha-do-app"), 429, "chutes demais bloqueiam");
+  step("download do app só com a senha, arquivo idêntico e limite de tentativas");
+
   // --- Transmissor ---
   const inbox = [];
   const owner = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: AUTH });
@@ -71,9 +98,6 @@ try {
   const link = hello.link;
   const people = () => last("presence")?.viewers.map((v) => v.name) ?? [];
 
-  browser = await chromium.launch({
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns"],
-  });
   const phone = await (await browser.newContext({ permissions: ["camera", "microphone"] })).newPage();
   await phone.goto(BASE);
   const post = async (path, body) => {
