@@ -37,6 +37,16 @@
     <p id="slots" class="slots"></p>
   </main>
 
+  <dialog id="invite" aria-labelledby="invite-name">
+    <h2 id="invite-name"></h2>
+    <p>Quem abrir este link assiste e conversa. Se a câmera estiver parada, a pessoa espera na página.</p>
+    <input id="invite-link" type="text" readonly aria-label="Link da câmera">
+    <button id="invite-send" type="button" class="main">Enviar para alguém</button>
+    <button id="invite-copy" type="button">Copiar link</button>
+    <p id="invite-done" role="status"></p>
+    <button id="invite-close" type="button" class="close">Fechar</button>
+  </dialog>
+
   <dialog id="more" aria-labelledby="more-name">
     <h2 id="more-name"></h2>
     <dl id="more-facts"></dl>

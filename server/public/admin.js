@@ -14,6 +14,7 @@ function showLogin(e) {
   clearInterval(timer);
   $("panel").hidden = true;
   $("more").close();
+  $("invite").close();
   $("login").hidden = false;
   if (e?.ready === false) {
     $("login-error").textContent = "Falta cadastrar a senha ADMIN_PASSWORD no Cloudflare, com pelo menos 8 caracteres.";
@@ -31,6 +32,7 @@ const icon = {
   power: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v8M7 7a7 7 0 1 0 10 0"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></g></svg>',
   eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7.500 7.500 12 3l4.500 4.500M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
   bolt: '<svg viewBox="0 0 10 14" aria-hidden="true"><path d="M6 0 0 8h4l-1 6 7-8H6z"/></svg>',
 };
 
@@ -70,14 +72,16 @@ function tileFor(c) {
   let t = tiles.get(c.id);
   if (t) return t;
   const li = el("li", "tile"), pic = el("img", "pic"), none = el("p", "none");
-  const top = el("div", "line"), bottom = el("div", "line"), tag = el("div", "tag"), battery = el("div", "battery");
+  const top = el("div", "line"), bottom = el("div", "line"), tag = el("div", "tag"), battery = el("div", "battery"), corner = el("div", "corner");
+  const invite = button("invite", icon.send, "", "Convidar", () => openInvite(c.id));
   const name = el("strong", "name"), tools = el("div", "tools");
   pic.alt = "";
   pic.hidden = true;
-  top.append(tag, battery);
+  corner.append(battery, invite);
+  top.append(tag, corner);
   bottom.append(name, tools);
   li.append(pic, none, top, bottom);
-  t = { li, pic, none, tag, battery, name, tools, drawn: "" };
+  t = { li, pic, none, tag, battery, invite, name, tools, drawn: "" };
   tiles.set(c.id, t);
   return t;
 }
@@ -94,19 +98,22 @@ function paint(c) {
   t.camera = c;
   t.li.className = `tile ${c.live ? "live" : c.blocked || !c.online ? "quiet" : ""}`;
   t.name.textContent = nameOf(c);
-  t.tag.textContent = state(c);
-  if (c.live) {
+  t.tag.textContent = state(c).split(",")[0];
+  if (c.live || (c.viewers && !c.blocked)) {
     const n = el("span");
     n.innerHTML = icon.eye;
     n.append(String(c.viewers));
-    n.title = `${people(c.viewers)} assistindo`;
+    n.title = `${people(c.viewers)} ${c.live ? "assistindo" : "esperando"}`;
     t.tag.append(n);
-  } else {
+  }
+  if (!c.live) {
     t.pic.hidden = true;
     t.pic.removeAttribute("src");
   }
   t.none.hidden = !c.live || !t.pic.hidden;
   t.none.textContent = c.thumb ? "Carregando a imagem" : "Para ver a miniatura, atualize o app deste celular";
+  t.invite.hidden = !c.link;
+  t.invite.setAttribute("aria-label", `Convidar para ${nameOf(c)}`);
   t.battery.hidden = !c.battery;
   if (c.battery) {
     const { level, charging } = c.battery;
@@ -187,6 +194,42 @@ function thumb(c) {
   img.onerror = () => loading.delete(c.id);
   img.src = `/api/admin/thumb?id=${encodeURIComponent(c.id)}&t=${Date.now()}`;
 }
+
+// ---------- Convidar ----------
+
+let inviting = null;
+
+function openInvite(id) {
+  const c = tiles.get(id)?.camera;
+  if (!c?.link) return;
+  inviting = { name: nameOf(c), url: new URL(c.link, location.origin).href };
+  $("invite-name").textContent = `Convidar para ${inviting.name}`;
+  $("invite-link").value = inviting.url;
+  $("invite-send").hidden = !navigator.share;
+  $("invite-copy").classList.toggle("main", !navigator.share);
+  $("invite-done").textContent = "";
+  $("invite").showModal();
+}
+
+$("invite-send").addEventListener("click", async () => {
+  try {
+    await navigator.share({ text: `${inviting.name}: transmissão ao vivo. Para assistir, abra: ${inviting.url}` });
+    $("invite").close();
+  } catch (e) {
+    if (e.name !== "AbortError") $("invite-done").textContent = "Não deu para abrir o envio. Copie o link.";
+  }
+});
+$("invite-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(inviting.url);
+    $("invite-done").textContent = "Link copiado.";
+  } catch {
+    $("invite-link").select();
+    $("invite-done").textContent = "Não deu para copiar sozinho. O link está selecionado, copie por ele.";
+  }
+});
+$("invite-close").addEventListener("click", () => $("invite").close());
+$("invite").addEventListener("click", (e) => e.target === $("invite") && $("invite").close());
 
 // ---------- Mais opções ----------
 

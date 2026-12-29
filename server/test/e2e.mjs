@@ -261,11 +261,11 @@ try {
   const people2 = () => inbox2.findLast((m) => m.type === "presence")?.viewers.map((v) => v.name) ?? [];
   await until("espectador do segundo", () => people2().includes("Outro"));
   assert.ok(!people().includes("Outro"));
+  await until("nome da câmera", async () => (await outro.textContent("#camera")) === "Quintal da Lu");
   await outro.fill("#text", "só no segundo"); await outro.press("#text", "Enter");
   await until("chat do segundo", () => inbox2.some((m) => m.type === "chat" && m.text === "só no segundo"));
   assert.ok(!inbox.some((m) => m.text === "só no segundo"));
   assert.equal((await fetch(`${hello2.link}/app.webmanifest`).then((r) => r.json())).name, "Quintal da Lu");
-  await until("nome da câmera", async () => (await outro.textContent("#camera")) === "Quintal da Lu");
   assert.equal((await fetch(`${BASE}/api/camera?t=${"x".repeat(30)}`).then((r) => r.json())).name, "");
   await gate(await join("Curioso", `${BASE}/v/${hello2.link.slice(-22)}`), "Este link não vale mais");
   step("cada celular se cadastra e ganha link, pessoas, conversa e pausa separados do primeiro");
@@ -301,7 +301,7 @@ try {
   owner.send(JSON.stringify({ type: "battery", level: 82, charging: true }));
   owner2.send(JSON.stringify({ type: "battery", level: 14, charging: false }));
   owner2.send(JSON.stringify({ type: "battery", level: 900 }));
-  await says("Sala", "Ao vivo"); await says("Quintal da Lu", "1 pessoa esperando");
+  await says("Sala", "Ao vivo"); await until("1 esperando", () => row("Quintal da Lu").getByTitle("1 pessoa esperando").count());
   await says("Sala", "82%"); await says("Quintal da Lu", "14%");
   await until("miniatura", () => admin.evaluate(() => document.querySelector("#live .pic").naturalWidth > 0));
   assert.equal((await fetch(`${BASE}/api/admin/thumb?id=`)).status, 401);
@@ -321,6 +321,24 @@ try {
   await row("Quintal da Lu").getByText("Ligar").click();
   await until("ordem de ligar", () => inbox2.some((m) => m.type === "command" && m.live === true));
   assert.ok(!inbox.some((m) => m.type === "command"), "a ordem vai só para aquela câmera");
+  await admin.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
+  for (const name of ["Sala", "Quintal da Lu"]) {
+    await row(name).getByLabel(`Convidar para ${name}`).click();
+    await admin.click("#invite-copy");
+    await until("link copiado", async () => (await admin.textContent("#invite-done")) === "Link copiado.");
+    const copied = await admin.evaluate(() => navigator.clipboard.readText());
+    assert.ok(copied.startsWith(`${BASE}/v/`) && !copied.includes("#"), copied);
+    const info = await (await browser.newContext()).newPage();
+    await info.goto(copied);
+    await until(`o link de ${name} abre a câmera certa`, async () => (await info.textContent("body")).includes(name));
+    await info.context().close();
+    if (SHOTS) {
+      await admin.setViewportSize({ width: 390, height: 780 });
+      await admin.screenshot({ path: pathJoin(SHOTS, "admin-convidar.png") });
+      await admin.setViewportSize({ width: 1180, height: 760 });
+    }
+    await admin.click("#invite-close");
+  }
   const more = async (name, option) => {
     await row(name).getByLabel(`Mais opções de ${name}`).click();
     if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-mais.png") });

@@ -30,8 +30,15 @@ body:has(.panel:not([hidden])) { background: #170b10; }
 #live .tile:first-child .name { font-size: clamp(22px, 2.4vw, 30px); }
 .tag { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 12px; border-radius: 99px; background: rgb(255 255 255 / .13); font-size: 15px; font-weight: 700; }
 .live .tag { background: var(--live); color: var(--on-live); }
-.tag span { display: flex; align-items: center; gap: 5px; padding-left: 9px; border-left: 1.5px solid rgb(34 7 0 / .35); }
+.tag span { display: flex; align-items: center; gap: 5px; padding-left: 9px; border-left: 1.5px solid rgb(255 255 255 / .3); }
+.live .tag span { border-color: rgb(34 7 0 / .35); }
+.tag { white-space: nowrap; }
 .tag svg { width: 17px; height: 17px; }
+.corner { display: flex; align-items: center; gap: 12px; flex: none; }
+.invite { display: grid; place-items: center; width: 44px; margin: -7px -4px -7px 0; padding: 0; background: rgb(255 255 255 / .17); color: #fff; }
+.live .invite { background: rgb(60 42 49 / .82); }
+.invite svg { width: 21px; height: 21px; }
+[hidden] { display: none !important; }
 .battery { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
 .battery i { width: 25px; height: 13px; padding: 1.5px; border: 1.5px solid currentColor; border-radius: 4px; }
 .battery b { display: block; height: 100%; min-width: 2px; background: currentColor; border-radius: 1px; }
@@ -54,6 +61,9 @@ dialog dt { color: #c9afb6; }
 dialog dd { margin: 0; font-weight: 600; }
 dialog p { margin: 8px 4px 18px; color: #d9bfc6; font-size: 15px; }
 dialog button { width: 100%; min-height: 50px; background: rgb(255 255 255 / .13); }
+dialog .main { background: #fff; color: #170b10; }
+dialog button + button { margin-top: 10px; }
+dialog input { width: 100%; min-height: 48px; margin: 0 0 14px; padding: 0 14px; border: 0; border-radius: 12px; background: #170b10; color: #fff; font: inherit; text-overflow: ellipsis; }
 dialog .danger { background: var(--live); color: var(--on-live); }
 dialog .close { background: none; }
 
