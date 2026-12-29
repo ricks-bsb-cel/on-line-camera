@@ -315,6 +315,10 @@ class Studio(private val context: Context) {
         val s = ui.value
         appendLine("On-line Camera ${BuildConfig.VERSION_NAME}")
         appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), ${Build.HARDWARE}")
+        fun yes(b: Boolean) = if (b) "sim" else "não"
+        val policy = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+        appendLine("Permissões: câmera ${yes(granted(Manifest.permission.CAMERA))}, microfone ${yes(granted(Manifest.permission.RECORD_AUDIO))}")
+        appendLine("Câmera desativada por política: ${runCatching { yes(policy.getCameraDisabled(null)) }.getOrDefault("?")}")
         appendLine("Câmera: ${s.camera}")
         appendLine("Transmissão: ${s.live} ${s.stats ?: ""}")
         appendLine("Servidor: ${if (s.online) "conectado" else s.serverError ?: "desconectado"}")

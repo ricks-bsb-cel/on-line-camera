@@ -135,7 +135,16 @@ class UsbCamera(
         override fun onError(device: UsbDevice?, e: USBMonitor.USBException) {
             Journal.add("USB: erro ao abrir: ${e.message}")
             asked = null
-            onState(CameraState.Failed("O Android não abriu a câmera. Desconecte o cabo e conecte de novo."))
+            // Só chegamos aqui com a permissão aceita. Se ainda assim o Android a nega, o que resta é o
+            // bloqueio geral de câmera ou microfone (UsbUserPermissionManager.hasPermission).
+            val blocked = device != null && !usb.hasPermission(device)
+            Journal.add("USB: acesso após a permissão: ${if (blocked) "negado" else "liberado"}")
+            onState(
+                CameraState.Failed(
+                    if (blocked) "O Android está bloqueando o acesso. Nas configurações rápidas, libere Acesso à câmera e Acesso ao microfone."
+                    else "O Android não abriu a câmera. Desconecte o cabo e conecte de novo.",
+                ),
+            )
         }
     }
 
