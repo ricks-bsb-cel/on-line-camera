@@ -37,7 +37,7 @@ object Journal {
     @Synchronized fun add(text: String) {
         Log.i("OnlineCamera", text)
         lines.addLast("${clock.format(Date())} $text")
-        while (lines.size > 250) lines.removeFirst()
+        while (lines.size > 80) lines.removeFirst()
     }
 
     @Synchronized fun dump() = lines.joinToString("\n")

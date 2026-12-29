@@ -1,0 +1,182 @@
+diff --git a/libuvccamera/src/main/jni/libuvc/include/libuvc/libuvc_internal.h b/libuvccamera/src/main/jni/libuvc/include/libuvc/libuvc_internal.h
+index d3d0c64..fee9d01 100644
+--- a/libuvccamera/src/main/jni/libuvc/include/libuvc/libuvc_internal.h
++++ b/libuvccamera/src/main/jni/libuvc/include/libuvc/libuvc_internal.h
+@@ -329,6 +329,11 @@ struct uvc_stream_handle {
+     /* raw metadata buffer if available */
+     uint8_t *meta_outbuf, *meta_holdbuf;
+     size_t meta_got_bytes, meta_hold_bytes;
++
++    /* bulk payload being assembled from several transfers */
++    uint8_t bulk_open, bulk_skip, bulk_seen_eof, bulk_log;
++    uint8_t bulk_header[12];
++    size_t bulk_bytes, bulk_max_payload;
+ };
+ 
+ /** Handle on an open UVC device
+diff --git a/libuvccamera/src/main/jni/libuvc/src/stream.c b/libuvccamera/src/main/jni/libuvc/src/stream.c
+index 0e6398c..5ba92cb 100644
+--- a/libuvccamera/src/main/jni/libuvc/src/stream.c
++++ b/libuvccamera/src/main/jni/libuvc/src/stream.c
+@@ -295,27 +295,6 @@ static void uvc_fixup_video_ctrl(uvc_device_handle_t *devh,
+         ctrl->dwMaxPayloadTransferSize = bandwidth;
+     }
+ 
+-#if defined(__ANDROID__) && !defined(LIBUVC_DISABLE_ANDROID_BULK_PAYLOAD_CLAMP)
+-    /*
+-     * Some kernels (often seen on MTK phones) omit or mis-report usbfs caps;
+-     * libusb then splits bulk transfers into multiple 16KB URBs without
+-     * USBFS_CAP_BULK_CONTINUATION handling. Completed URB short reads then
+-     * abort the remainder of the frame (see libusb issues on Android bulk).
+-     *
+-     * UVC streaming over bulk uses ctrl->dwMaxPayloadTransferSize as the
+-     * libusb_transfer length — keep each read <= linux_usbfs MAX_BULK_BUFFER_LENGTH
+-     * (16384) so submit_bulk_transfer uses a single URB.
+-     *
+-     * Define LIBUVC_DISABLE_ANDROID_BULK_PAYLOAD_CLAMP (e.g. LOCAL_CFLAGS in
+-     * libuvc/android/jni/Android.mk) on ROMs/devices where clamping breaks
+-     * picky bulk UVC firmware.
+-     */
+-    if (!isochronous && ctrl->dwMaxPayloadTransferSize > 16384u) {
+-        UVC_DEBUG("Android: clamp dwMaxPayloadTransferSize %u -> 16384 (bulk/usbfs workaround)\n",
+-                  (unsigned int) ctrl->dwMaxPayloadTransferSize);
+-        ctrl->dwMaxPayloadTransferSize = 16384;
+-    }
+-#endif
+ }
+ 
+ /** @internal
+@@ -988,6 +967,80 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
+     }
+ }
+ 
++/** @internal
++ * @brief Tell whether a bulk transfer starts a new payload
++ *
++ * Only called after a transfer that was filled completely, when the payload it
++ * belongs to may or may not go on. Cameras do not always respect the payload size
++ * they announce, so the header itself is compared with the one of the open payload.
++ */
++static int _uvc_bulk_starts_payload(const uvc_stream_handle_t *strmh, const uint8_t *buf, size_t len) {
++    const uint8_t varying = UVC_STREAM_FID | UVC_STREAM_EOF | UVC_STREAM_ERR;
++    const uint8_t header_len = strmh->bulk_header[0];
++
++    if (len < 2 || buf[0] != header_len || header_len > len)
++        return 0;
++    if (strmh->bulk_bytes == strmh->bulk_max_payload)
++        return 1;
++    if ((buf[1] ^ strmh->bulk_header[1]) & (uint8_t) ~varying)
++        return 0;
++    if ((buf[1] ^ strmh->bulk_header[1]) & UVC_STREAM_FID)
++        return (strmh->bulk_header[1] & UVC_STREAM_EOF) || !strmh->bulk_seen_eof;
++    /* same frame: the presentation time must be the same as well */
++    return (buf[1] & UVC_STREAM_PTS) && header_len >= 6 && !memcmp(buf + 2, strmh->bulk_header + 2, 4);
++}
++
++static void _uvc_bulk_end_payload(uvc_stream_handle_t *strmh) {
++    if (strmh->bulk_open && !strmh->bulk_skip
++        && (strmh->bulk_header[1] & UVC_STREAM_EOF) && strmh->got_bytes)
++        _uvc_swap_buffers(strmh);
++    strmh->bulk_open = 0;
++}
++
++/** @internal
++ * @brief Process one bulk transfer
++ *
++ * A payload has a single header and may span many transfers, because transfers are
++ * limited to 16 KB on Android. It ends with a transfer that is not full.
++ */
++void _uvc_process_bulk_transfer(uvc_stream_handle_t *strmh, uint8_t *buf, size_t len, size_t capacity) {
++    const int full = len >= capacity;
++
++    if (strmh->bulk_open && len && !_uvc_bulk_starts_payload(strmh, buf, len)) {
++        if (!strmh->bulk_skip) {
++            const size_t max = strmh->cur_ctrl.dwMaxVideoFrameSize;
++            size_t n = len;
++            if (strmh->got_bytes + n > max)
++                n = strmh->got_bytes < max ? max - strmh->got_bytes : 0;
++            memcpy(strmh->outbuf + strmh->got_bytes, buf, n);
++            strmh->got_bytes += n;
++        }
++        strmh->bulk_bytes += len;
++    } else {
++        _uvc_bulk_end_payload(strmh);
++        if (len < 2)
++            return;
++        memset(strmh->bulk_header, 0, sizeof(strmh->bulk_header));
++        memcpy(strmh->bulk_header, buf, len < sizeof(strmh->bulk_header) ? len : sizeof(strmh->bulk_header));
++        strmh->bulk_seen_eof |= buf[1] & UVC_STREAM_EOF;
++        strmh->bulk_skip = buf[0] < 2 || buf[0] > len || (buf[1] & UVC_STREAM_ERR);
++        strmh->bulk_open = 1;
++        strmh->bulk_bytes = len;
++        if (strmh->bulk_log < 12) {
++            strmh->bulk_log++;
++            LOGI("bulk payload: header %02x %02x, transfer %zu/%zu, announced %zu",
++                 buf[0], buf[1], len, capacity, strmh->bulk_max_payload);
++        }
++        if (!strmh->bulk_skip) {
++            /* the end of the frame is only known when the payload ends */
++            buf[1] &= (uint8_t) ~UVC_STREAM_EOF;
++            _uvc_process_payload(strmh, buf, len);
++        }
++    }
++    if (!full)
++        _uvc_bulk_end_payload(strmh);
++}
++
+ /** @internal
+  * @brief Stream transfer callback
+  *
+@@ -1005,7 +1058,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
+         case LIBUSB_TRANSFER_COMPLETED:
+             if (transfer->num_iso_packets == 0) {
+                 /* This is a bulk mode transfer, so it just has one payload transfer */
+-                _uvc_process_payload(strmh, transfer->buffer, transfer->actual_length);
++                _uvc_process_bulk_transfer(strmh, transfer->buffer, transfer->actual_length, transfer->length);
+             } else {
+                 /* This is an isochronous mode transfer, so each packet has a payload transfer */
+                 int packet_id;
+@@ -1412,18 +1465,28 @@ uvc_error_t uvc_stream_start(
+             libusb_set_iso_packet_lengths(transfer, endpoint_bytes_per_packet);
+         }
+     } else {
++        /* usbfs takes at most 16 KB per URB without splitting; the length must be a
++         * multiple of the packet size (1024 bytes on SuperSpeed) */
++        size_t bulk_len = (strmh->cur_ctrl.dwMaxPayloadTransferSize + 1023u) & ~(size_t) 1023u;
++        if (!bulk_len || bulk_len > 16384u)
++            bulk_len = 16384u;
++        strmh->bulk_max_payload = strmh->cur_ctrl.dwMaxPayloadTransferSize;
++        strmh->bulk_open = strmh->bulk_seen_eof = strmh->bulk_log = 0;
++        LOGI("bulk stream: format %d frame %d, max payload %u, max frame %u",
++             strmh->cur_ctrl.bFormatIndex, strmh->cur_ctrl.bFrameIndex,
++             (unsigned) strmh->cur_ctrl.dwMaxPayloadTransferSize, (unsigned) strmh->cur_ctrl.dwMaxVideoFrameSize);
+         for (transfer_id = 0; transfer_id < LIBUVC_NUM_TRANSFER_BUFS;
+              ++transfer_id) {
+             transfer = libusb_alloc_transfer(0);
+             strmh->transfers[transfer_id] = transfer;
+             strmh->transfer_bufs[transfer_id] = malloc(
+-                    strmh->cur_ctrl.dwMaxPayloadTransferSize);
++                    bulk_len);
+             libusb_fill_bulk_transfer(transfer, strmh->devh->usb_devh,
+                                       format_desc->parent->bEndpointAddress,
+                                       strmh->transfer_bufs[transfer_id],
+-                                      strmh->cur_ctrl.dwMaxPayloadTransferSize,
++                                      bulk_len,
+                                       _uvc_stream_callback,
+-                                      (void *) strmh, LIBUSB_FILL_TRANSFER_TIMEOUT);
++                                      (void *) strmh, 0);
+         }
+     }
+ 
+@@ -1723,7 +1786,10 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
+     pthread_cond_broadcast(&strmh->cb_cond);
+     pthread_mutex_unlock(&strmh->cb_mutex);
+ 
+-    /** @todo stop the actual stream, camera side? */
++    /* a bulk stream has no alternate setting to go back to; clearing the endpoint
++     * halt is what tells the camera to stop (same as the Linux uvcvideo driver) */
++    if (strmh->devh->info->config->interface[strmh->stream_if->bInterfaceNumber].num_altsetting == 1)
++        libusb_clear_halt(strmh->devh->usb_devh, strmh->stream_if->bEndpointAddress);
+ 
+     if (strmh->user_cb) {
+         /* wait for the thread to stop (triggered by

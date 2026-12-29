@@ -165,9 +165,9 @@ class UsbCamera(
             return
         }
         val ranked = Modes.rank(modes, prefs.lines, prefs.mode).take(4)
-        // Segunda rodada recalculando a banda USB, que alguns celulares exigem.
+        // Sem compressão, alguns celulares exigem recalcular a banda USB; em MJPEG isso não tem efeito.
         val other = if (quirks == 0) UVCCamera.UVC_QUIRK_FIX_BANDWIDTH else 0
-        attempts = ArrayDeque(ranked.map { Attempt(it, quirks) } + ranked.map { Attempt(it, other) })
+        attempts = ArrayDeque(ranked.map { Attempt(it, quirks) } + ranked.filter { !it.mjpeg }.map { Attempt(it, other) })
         tryNext()
     }
 
@@ -231,7 +231,7 @@ class UsbCamera(
                         onState(CameraState.Running(m))
                         watch(cam, m)
                     }
-                    System.currentTimeMillis() - started > 4000 -> {
+                    System.currentTimeMillis() - started > START_TIMEOUT_MS -> {
                         Journal.add("Sem imagem em ${m.id} (quadros: $frames)")
                         stopPreview()
                         // A biblioteca pinta um quadro preto ao parar; a pausa evita contá-lo.
@@ -290,5 +290,10 @@ class UsbCamera(
             appendLine("    formatos anunciados: ${if (found.isEmpty()) "nenhum" else ""}")
             found.forEach { appendLine("      $it") }
         }
+    }
+
+    private companion object {
+        /** A câmera leva alguns segundos para se reconfigurar a cada troca de modo. */
+        const val START_TIMEOUT_MS = 10_000L
     }
 }

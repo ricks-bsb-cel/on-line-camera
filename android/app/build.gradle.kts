@@ -19,8 +19,8 @@ android {
         applicationId = "br.onlinecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             // Só para emulador: ./gradlew assembleRelease -Pemulador
@@ -59,6 +59,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.github.webrtc-sdk:android:144.7559.15")
-    implementation("com.herohan:UVCAndroid:1.0.13")
+    // UVCAndroid 1.0.13 com correção para câmeras "bulk", como a Osmo Pocket 4. Ver android/uvc/README.md.
+    implementation(files("libs/uvcandroid-1.0.13-bulk.aar"))
+    implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("androidx.legacy:legacy-support-v4:1.0.0")
+    implementation("cn.hutool:hutool-core:5.8.35")
     testImplementation("junit:junit:4.13.2")
 }

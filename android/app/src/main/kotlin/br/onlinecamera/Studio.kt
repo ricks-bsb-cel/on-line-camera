@@ -326,8 +326,17 @@ class Studio(private val context: Context) {
         appendLine("\n== USB ==\n${camera.describeUsb()}")
         appendLine("\n== Modos utilizáveis ==\n${s.modes.joinToString("\n") { it.label }.ifEmpty { "nenhum" }}")
         appendLine("\n== Registro ==\n${Journal.dump()}")
+        appendLine("\n== Biblioteca USB ==\n${nativeLog()}")
         context.getSharedPreferences("crash", Context.MODE_PRIVATE).getString("last", null)?.let {
             appendLine("\n== Última falha ==\n$it")
         }
     }
+
+    /** Mensagens das bibliotecas nativas deste app (o Android só entrega as do próprio processo). */
+    private fun nativeLog(): String = runCatching {
+        val p = ProcessBuilder("logcat", "-d", "-t", "1500", "-v", "time").redirectErrorStream(true).start()
+        p.inputStream.bufferedReader().useLines { all ->
+            all.filter { l -> listOf("libuvc", "UVC", "libusb", "stream.c", "bulk").any { it in l } }.toList().takeLast(50).joinToString("\n")
+        }
+    }.getOrElse { "indisponível: ${it.message}" }.ifEmpty { "sem mensagens" }
 }
