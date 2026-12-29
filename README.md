@@ -66,6 +66,12 @@ Para oferecer a versão nova na página inicial (o APK fica no Cloudflare, nunca
 cd server && RELEASE_TOKEN=... node publish-app.mjs https://servidor 0.6 app-release.apk
 ```
 
+## Administração
+
+`/admin` lista todas as câmeras e permite assistir, desativar, excluir e pausar novos cadastros. O administrador
+aparece na lista de pessoas de quem transmite. Ligar a transmissão a distância exige o app 0.7 e a autorização do
+dono do celular, em Ajustes > Controle de longe; o app avisa sempre que isso acontece.
+
 ## Limites conhecidos
 
 - A câmera precisa oferecer MJPEG ou vídeo sem compressão por USB. H.264 por USB ainda não é lido.
