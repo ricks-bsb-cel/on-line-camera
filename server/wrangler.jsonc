@@ -12,15 +12,17 @@
     "run_worker_first": ["/api/*", "/v/*"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "ROOM", "class_name": "Room" }]
+    "bindings": [{ "name": "ROOM", "class_name": "Room" }, { "name": "REGISTRY", "class_name": "Registry" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Registry"] }],
   "vars": {
     "MAX_VIEWERS": "20",
+    // Celulares que podem se cadastrar. Para barrar novas instalações, troque o código do app e este resumo dele.
+    "MAX_DEVICES": "50",
+    "INSTALL_HASH": "24ae8b4fc7b49153efa69d11059753af33e7824858e1cb1f37bd94db8967b613",
     "SFU_BASE": "https://rtc.live.cloudflare.com/v1"
   }
   // Segredos, definidos no painel do Cloudflare (nunca aqui; o repositório é público):
   //   SFU_APP_ID, SFU_APP_TOKEN, OWNER_KEY
-  //   opcionais, um por aparelho extra com link próprio: OWNER_KEY_2 até OWNER_KEY_9
   //   opcionais, para redes restritas: TURN_KEY_ID, TURN_KEY_TOKEN
 }

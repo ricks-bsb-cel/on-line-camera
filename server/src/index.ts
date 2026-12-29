@@ -1,16 +1,19 @@
-import { Room } from "./room";
-export { Room };
+import { Registry } from "./registry";
+import { clean, Room } from "./room";
+export { Registry, Room };
 
 export interface Env {
   ASSETS: Fetcher;
   ROOM: DurableObjectNamespace<Room>;
+  REGISTRY: DurableObjectNamespace<Registry>;
   MAX_VIEWERS: string;
   SFU_BASE: string;
   SFU_APP_ID?: string;
   SFU_APP_TOKEN?: string;
   OWNER_KEY?: string;
-  /** Outros aparelhos, cada um com transmissão e link próprios: OWNER_KEY_2 até OWNER_KEY_9. */
-  [extra: `OWNER_KEY_${number}`]: string | undefined;
+  /** SHA-256 do código que vai dentro do app; só quem tem o app consegue cadastrar um celular. */
+  INSTALL_HASH?: string;
+  MAX_DEVICES?: string;
   /** Só nos testes: origem extra aceita para notificações. */
   PUSH_TEST_ORIGIN?: string;
   TURN_KEY_ID?: string;
@@ -36,33 +39,38 @@ async function sameSecret(a: string, b: string): Promise<boolean> {
   return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
-/**
- * Cada chave é uma transmissão independente. A primeira tem sufixo vazio; nas demais, o número
- * vai no fim do link (22 caracteres sorteados + número), para achar a sala sem consultar nada.
- */
-function channels(env: Env): { suffix: string; key: string }[] {
-  const extra = [2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ suffix: String(n), key: env[`OWNER_KEY_${n}`]?.trim() ?? "" }));
-  return [{ suffix: "", key: env.OWNER_KEY?.trim() ?? "" }, ...extra.filter((c) => c.key)];
+async function sha256(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
-function splitToken(env: Env, given: string): { suffix: string; token: string } {
-  const [, token, suffix] = given.match(/^([\w-]{22})([2-9])$/) ?? [];
-  return token && channels(env).some((c) => c.suffix === suffix) ? { suffix: suffix!, token } : { suffix: "", token: given };
+/**
+ * Cada celular tem uma sala própria, achada por um código público tirado da chave dele.
+ * O link leva esse código (8 caracteres) e um sorteio de 22, que é o que muda ao revogar.
+ * O celular da OWNER_KEY usa a sala original, cujo link tem só o sorteio.
+ */
+async function deviceId(key: string): Promise<string> {
+  const raw = (await sha256(`sala:${key}`)).slice(0, 6);
+  return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+function splitToken(given: string): { id: string; token: string } {
+  return given.length === 30 ? { id: given.slice(0, 8), token: given.slice(8) } : { id: "", token: given };
 }
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    const room = (suffix: string) => env.ROOM.get(env.ROOM.idFromName(suffix ? `main-${suffix}` : "main"));
+    const room = (id: string) => env.ROOM.get(env.ROOM.idFromName(id ? `cel-${id}` : "main"));
 
     // Permite instalar o próprio convite na tela de início, que é o que o iPhone exige para notificar.
     const app = url.pathname.match(/^\/v\/([\w-]{1,64})\/app\.webmanifest$/);
     if (app) {
-      const { suffix } = splitToken(env, app[1]!);
+      const { id, token } = splitToken(app[1]!);
+      const name = (await room(id).title(token)) || "Transmissão ao vivo";
       return Response.json(
         {
-          name: "Transmissão ao vivo", short_name: "Ao vivo", lang: "pt-BR", display: "standalone",
-          id: `/${suffix}`, scope: suffix ? `/v/${app[1]}` : "/", start_url: `/v/${app[1]}`, background_color: "#241018", theme_color: "#241018",
+          name, short_name: name, lang: "pt-BR", display: "standalone",
+          id: `/${id}`, scope: id ? `/v/${app[1]}` : "/", start_url: `/v/${app[1]}`, background_color: "#241018", theme_color: "#241018",
           icons: [180, 512].map((n) => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png" })),
         },
         { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "no-cache" } },
@@ -84,28 +92,47 @@ export default {
 
     if (url.pathname === "/api/watch") {
       if (req.headers.get("Upgrade") !== "websocket") return json({ error: "Use WebSocket" }, 426);
-      const { suffix, token } = splitToken(env, url.searchParams.get("t") ?? "");
+      const { id, token } = splitToken(url.searchParams.get("t") ?? "");
       url.searchParams.set("t", token);
-      return room(suffix).fetch(new Request(url, req));
+      return room(id).fetch(new Request(url, req));
+    }
+
+    // Nome da câmera, para quem abriu o link saber onde está entrando.
+    if (url.pathname === "/api/camera") {
+      const { id, token } = splitToken(url.searchParams.get("t") ?? "");
+      return json({ name: await room(id).title(token) });
     }
 
     if (url.pathname.startsWith("/api/owner/")) {
-      const missing = (["SFU_APP_ID", "SFU_APP_TOKEN", "OWNER_KEY"] as const).filter((k) => !env[k]?.trim());
+      const missing = (["SFU_APP_ID", "SFU_APP_TOKEN"] as const).filter((k) => !env[k]?.trim());
       if (missing.length) return json({ error: `Falta configurar no Cloudflare: ${missing.join(", ")}` }, 503);
-      const given = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-      const list = channels(env);
-      const short = list.find((c) => c.key.length < 16);
-      for (const { suffix, key } of list) {
-        if (key.length < 16 || !(await sameSecret(given, key))) continue;
-        const headers = new Headers(req.headers);
-        headers.set("X-Channel", suffix);
-        return room(suffix).fetch(new Request(req, { headers }));
+      const key = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+      const main = env.OWNER_KEY?.trim() ?? "";
+      const isMain = main.length >= 16 && (await sameSecret(key, main));
+      if (key.length < 16 || key.length > 200) return json({ error: "Chave do transmissor incorreta" }, 401);
+      const id = isMain ? "" : await deviceId(key);
+
+      if (url.pathname === "/api/owner/register") {
+        if (req.method !== "POST") return json({ error: "Não encontrado" }, 404);
+        const body = (await req.json().catch(() => null)) as { name?: unknown; code?: unknown } | null;
+        const name = clean(body?.name, 40);
+        if (!name) return json({ error: "Dê um nome para a câmera" }, 400);
+        if (!isMain) {
+          const code = typeof body?.code === "string" ? body.code : "";
+          const hash = [...(await sha256(code))].map((b) => b.toString(16).padStart(2, "0")).join("");
+          if (!env.INSTALL_HASH || !(await sameSecret(hash, env.INSTALL_HASH))) {
+            return json({ error: "Esta versão do app não pode mais cadastrar celulares. Instale a mais nova." }, 403);
+          }
+          const added = await env.REGISTRY.get(env.REGISTRY.idFromName("main")).add(id, name);
+          if (!added) return json({ error: "O limite de celulares cadastrados foi atingido." }, 403);
+        }
+        await room(id).enroll(name);
+        return json({ ok: true });
       }
-      if (short) {
-        const name = short.suffix ? `OWNER_KEY_${short.suffix}` : "OWNER_KEY";
-        return json({ error: `${name} precisa ter pelo menos 16 caracteres` }, 503);
-      }
-      return json({ error: "Chave do transmissor incorreta" }, 401);
+
+      const headers = new Headers(req.headers);
+      headers.set("X-Room", id);
+      return room(id).fetch(new Request(req, { headers }));
     }
 
     return json({ error: "Não encontrado" }, 404);

@@ -86,7 +86,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         studio.start()
         micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (savedInstanceState == null) askPermissions()
+        // Na primeira abertura, só depois de dar o nome.
+        if (savedInstanceState == null && studio.prefs.configured) askPermissions()
         setContent {
             MaterialTheme(
                 darkColorScheme(
@@ -130,7 +131,7 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(send, title))
     }
 
-    private fun invite(link: String) = share("Vou transmitir ao vivo. Para assistir, abra: $link", "Convidar")
+    private fun invite(link: String) = share("${studio.prefs.name}: vou transmitir ao vivo. Para assistir, abra: $link", "Convidar")
 
     private fun copy(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("On-line Camera", text))
@@ -142,7 +143,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Root() {
         val s by studio.state.collectAsStateWithLifecycle()
-        var settings by rememberSaveable { mutableStateOf(!s.configured) }
+        var settings by rememberSaveable { mutableStateOf(false) }
         var qr by rememberSaveable { mutableStateOf(false) }
 
         LaunchedEffect(s.live) {
@@ -156,12 +157,48 @@ class MainActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize()) {
             val link = s.link
             when {
+                !s.configured -> Welcome()
                 settings -> Settings(s) { settings = false }
                 // Se o link for revogado com a tela aberta, o código muda junto.
                 qr && link != null -> QrInvite(link, { invite(link) }) { qr = false }
                 else -> Main(s, { qr = true }) { settings = true }
             }
             SnackbarHost(snack, Modifier.align(Alignment.TopCenter))
+        }
+    }
+
+    /** Primeira abertura: um nome, e o celular já ganha o próprio link. */
+    @Composable
+    private fun Welcome() {
+        val askServer = remember { studio.prefs.server.isEmpty() }
+        var name by rememberSaveable { mutableStateOf(studio.prefs.name) }
+        var server by rememberSaveable { mutableStateOf("") }
+        val ready = name.isNotBlank() && (!askServer || Prefs.normalize(server).isNotEmpty())
+        val go = {
+            if (ready) {
+                studio.setUp(name, if (askServer) server else null)
+                askPermissions()
+            }
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        ) {
+            Text("Dê um nome para esta câmera", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("Quem abrir seu link vai ver esse nome. Dá para mudar depois.", color = Muted)
+            OutlinedTextField(
+                name, { name = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Nome da câmera") },
+                placeholder = { Text("Câmera da sala") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { go() }),
+            )
+            if (askServer) OutlinedTextField(
+                server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Endereço do servidor") },
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+            )
+            Button(onClick = go, Modifier.fillMaxWidth().height(50.dp), enabled = ready, shape = RoundedCornerShape(8.dp)) {
+                Text("Criar meu link", fontWeight = FontWeight.Bold)
+            }
         }
     }
 
@@ -300,14 +337,12 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             if (!s.online) {
                 val text = when {
-                    !s.configured -> "Falta configurar o servidor."
                     s.serverError != null -> s.serverError
                     else -> "Conectando ao servidor"
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(text, Modifier.weight(1f), color = Muted, fontSize = 14.sp)
-                    if (!s.configured) TextButton(onClick = openSettings) { Text("Configurar") }
-                    else if (s.serverError != null) TextButton(onClick = studio::reconnect) { Text("Tentar agora") }
+                    if (s.serverError != null) TextButton(onClick = studio::reconnect) { Text("Tentar agora") }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -389,6 +424,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Settings(s: UiState, close: () -> Unit) {
         val prefs = studio.prefs
+        var name by rememberSaveable { mutableStateOf(prefs.name) }
         var server by rememberSaveable { mutableStateOf(prefs.server) }
         var key by rememberSaveable { mutableStateOf(prefs.key) }
         var lines by rememberSaveable { mutableIntStateOf(prefs.lines) }
@@ -398,12 +434,14 @@ class MainActivity : ComponentActivity() {
         val save = {
             val newServer = Prefs.normalize(server) != prefs.server || key.trim() != prefs.key
             val newVideo = lines != prefs.lines || mode != prefs.mode
-            prefs.server = server
-            prefs.key = key
+            val newName = name.isNotBlank() && name.trim() != prefs.name
+            if (newName) prefs.name = name
+            if (Prefs.normalize(server).isNotEmpty()) prefs.server = server
+            if (key.isNotBlank()) prefs.key = key
             prefs.lines = lines
             prefs.mode = mode
             prefs.cameraAudio = cameraAudio
-            studio.settingsChanged(newServer, newVideo)
+            studio.settingsChanged(newServer, newVideo, newName)
             close()
         }
         BackHandler(onBack = save)
@@ -412,21 +450,11 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(10.dp)) {
                 Text("Ajustes", fontSize = 26.sp, fontWeight = FontWeight.Bold)
 
-                Heading("Servidor")
                 OutlinedTextField(
-                    server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Endereço") },
-                    placeholder = { Text("on-line-camera.seu-nome.workers.dev") },
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    name, { name = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Nome da câmera") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 )
-                OutlinedTextField(
-                    key, { key = it }, Modifier.fillMaxWidth(), label = { Text("Chave do transmissor (OWNER_KEY)") },
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
-                )
-                Text("Use esta mesma chave no Cloudflare. Quem a tiver controla sua transmissão; não a envie aos espectadores.", color = Muted, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { copy(key) }, shape = RoundedCornerShape(8.dp)) { Text("Copiar chave") }
-                    FilledTonalButton(onClick = { share(key, "Enviar a chave para você") }, shape = RoundedCornerShape(8.dp)) { Text("Enviar para mim") }
-                }
+                Text("Aparece para quem abre o seu link e nos avisos de início.", color = Muted, fontSize = 13.sp)
 
                 Heading("Qualidade enviada")
                 Choice("720p, cerca de 1,1 GB por hora", lines == 720) { lines = 720 }
@@ -456,6 +484,21 @@ class MainActivity : ComponentActivity() {
                 Heading("Diagnóstico")
                 Text("Lista os formatos da câmera e os últimos erros. Não inclui a chave nem o link.", color = Muted, fontSize = 13.sp)
                 FilledTonalButton(onClick = { share(studio.report(), "Enviar relatório") }, shape = RoundedCornerShape(8.dp)) { Text("Enviar relatório") }
+
+                var advanced by rememberSaveable { mutableStateOf(false) }
+                TextButton(onClick = { advanced = !advanced }, contentPadding = PaddingValues(0.dp)) { Text(if (advanced) "Esconder avançado" else "Avançado") }
+                if (advanced) {
+                    Text("Não precisa mexer aqui. Trocar a chave troca o link deste celular.", color = Muted, fontSize = 13.sp)
+                    OutlinedTextField(
+                        server, { server = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Endereço do servidor") },
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    )
+                    OutlinedTextField(
+                        key, { key = it }, Modifier.fillMaxWidth(), label = { Text("Chave deste celular") },
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                    )
+                    FilledTonalButton(onClick = { copy(key) }, shape = RoundedCornerShape(8.dp)) { Text("Copiar chave") }
+                }
             }
             Button(onClick = save, Modifier.fillMaxWidth().padding(16.dp).height(50.dp), shape = RoundedCornerShape(8.dp)) {
                 Text("Salvar", fontWeight = FontWeight.Bold)

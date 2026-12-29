@@ -51,7 +51,7 @@ data class UiState(
 
 /** Coordena câmera, envio e servidor. Existe uma vez só e sobrevive à tela. Roda na thread principal. */
 class Studio(private val context: Context) {
-    // A chave nasce já salva, para não mudar depois de copiada para o Cloudflare.
+    // A chave nasce com a instalação e identifica este celular no servidor.
     val prefs = Prefs(context).apply { if (key.isEmpty()) key = Prefs.newKey() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = ServerApi(prefs)
@@ -125,6 +125,7 @@ class Studio(private val context: Context) {
     private var socket: WebSocket? = null
     private var socketDelay = 1000L
     private var socketRetry: Job? = null
+    private var registering: Job? = null
     private var liveJob: Job? = null
     private var iceServers = JSONArray()
     private var cameraLostAt = 0L
@@ -221,8 +222,17 @@ class Studio(private val context: Context) {
         }
     }
 
-    fun settingsChanged(server: Boolean, video: Boolean) {
+    /** Primeira abertura: com o nome dado, o celular se cadastra e recebe o link. */
+    fun setUp(name: String, server: String?) {
+        if (server != null) prefs.server = server
+        prefs.name = name
         ui.update { it.copy(configured = prefs.configured) }
+        reconnect()
+    }
+
+    fun settingsChanged(server: Boolean, video: Boolean, name: Boolean) {
+        ui.update { it.copy(configured = prefs.configured) }
+        if (name && !server) connect()
         if (server) {
             pause()
             ui.update { it.copy(link = null, viewers = emptyList()) }
@@ -240,6 +250,7 @@ class Studio(private val context: Context) {
 
     private fun disconnect() {
         socketRetry?.cancel()
+        registering?.cancel()
         val old = socket
         socket = null
         old?.close(1000, null)
@@ -249,6 +260,7 @@ class Studio(private val context: Context) {
     private fun connect() {
         disconnect()
         if (!prefs.configured) return
+        if (prefs.registered != prefs.identity) return register()
         lateinit var mine: WebSocket
         mine = api.open(
             onMessage = { m -> scope.launch { if (socket === mine) onMessage(m) } },
@@ -256,17 +268,41 @@ class Studio(private val context: Context) {
                 scope.launch {
                     if (socket !== mine) return@launch
                     socket = null
-                    ui.update { it.copy(online = false, serverError = e?.message ?: "Sem conexão com o servidor. Tentando de novo.") }
-                    socketRetry = launch {
-                        // Chave errada ou servidor mal configurado não se resolve insistindo rápido.
-                        delay(if (e != null) 20_000 else socketDelay)
-                        socketDelay = (socketDelay * 2).coerceAtMost(15_000)
-                        connect()
-                    }
+                    // O servidor não conhece este celular: refaz o cadastro na próxima tentativa.
+                    if (e?.status == 401) prefs.registered = ""
+                    retryLater(e)
                 }
             },
         )
         socket = mine
+    }
+
+    private fun retryLater(e: ServerException?) {
+        ui.update { it.copy(online = false, serverError = e?.message ?: "Sem conexão com o servidor. Tentando de novo.") }
+        socketRetry = scope.launch {
+            // Recusa do servidor não se resolve insistindo rápido.
+            delay(if (e != null) 20_000 else socketDelay)
+            socketDelay = (socketDelay * 2).coerceAtMost(15_000)
+            connect()
+        }
+    }
+
+    private fun register() {
+        val identity = prefs.identity
+        registering = scope.launch {
+            try {
+                api.post("register", JSONObject().put("name", prefs.name).put("code", BuildConfig.INSTALL_CODE))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Journal.add("Cadastro: ${e.message}")
+                return@launch retryLater(e as? ServerException)
+            }
+            Journal.add("Celular cadastrado")
+            prefs.registered = identity
+            registering = null
+            connect()
+        }
     }
 
     fun reconnect() {

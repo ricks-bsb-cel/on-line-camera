@@ -30,9 +30,12 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 |---|---|
 | `SFU_APP_ID` | ID do app em Realtime > SFU |
 | `SFU_APP_TOKEN` | "App Secret" do mesmo app |
-| `OWNER_KEY` | Chave do transmissor, gerada pelo app em Ajustes (mínimo de 16 caracteres) |
-| `OWNER_KEY_2` a `OWNER_KEY_9` | Opcionais: chave de cada aparelho extra. Cada uma tem link, conversa e espectadores próprios |
+| `OWNER_KEY` | Opcional: chave do primeiro celular, de antes do cadastro automático; mantém o link antigo dele |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
+
+Cada celular se cadastra sozinho na primeira abertura do app e ganha link, conversa e espectadores próprios.
+O cadastro exige o código de instalação, que vai dentro do APK; o servidor guarda só o resumo dele
+(`INSTALL_HASH`). `MAX_DEVICES` limita quantos celulares podem se cadastrar.
 
 O limite de espectadores é `MAX_VIEWERS`, em `server/wrangler.jsonc`.
 
@@ -52,6 +55,7 @@ cd android && ./gradlew testReleaseUnitTest assembleRelease
 
 O APK sai em `android/app/build/outputs/apk/release/`. Para assinar com uma chave própria, crie
 `android/keystore.properties` com `storeFile`, `storePassword`, `keyAlias` e `keyPassword`.
+No mesmo arquivo, `serverUrl` e `installCode` definem o servidor e o código de cadastro embutidos no app.
 Um APK assinado com outra chave só instala depois de remover o anterior.
 
 ## Limites conhecidos

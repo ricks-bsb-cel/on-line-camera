@@ -47,7 +47,7 @@ class Prefs(context: Context) {
     private val p = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     var server: String
-        get() = p.getString("server", "")!!
+        get() = p.getString("server", "")!!.ifEmpty { normalize(BuildConfig.SERVER_URL) }
         set(v) = p.edit().putString("server", normalize(v)).apply()
     var key: String
         get() = p.getString("key", "")!!
@@ -76,7 +76,18 @@ class Prefs(context: Context) {
         get() = p.getBoolean("muted", false)
         set(v) = p.edit().putBoolean("muted", v).apply()
 
-    val configured get() = server.isNotEmpty() && key.isNotEmpty()
+    /** Nome da câmera, que os espectadores veem. */
+    var name: String
+        get() = p.getString("name", "")!!
+        set(v) = p.edit().putString("name", v.trim()).apply()
+
+    /** O que o servidor já conhece deste celular; se algo mudar, o app se cadastra de novo. */
+    val identity get() = "$server|$key|$name"
+    var registered: String
+        get() = p.getString("registered", "")!!
+        set(v) = p.edit().putString("registered", v).apply()
+
+    val configured get() = server.isNotEmpty() && key.isNotEmpty() && name.isNotEmpty()
 
     companion object {
         /** Aceita o endereço com ou sem https:// e descarta qualquer caminho colado junto. */

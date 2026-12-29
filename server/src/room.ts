@@ -35,7 +35,7 @@ function randomToken(bytes = 16): string {
 }
 
 /** Remove caracteres de controle e de inversão de direção do texto. */
-function clean(text: unknown, max: number): string {
+export function clean(text: unknown, max: number): string {
   if (typeof text !== "string") return "";
   const safe = text.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim();
   return Array.from(safe).slice(0, max).join("");
@@ -79,10 +79,23 @@ export class Room extends DurableObject<Env> {
     return (await this.ctx.storage.get<string[]>("push")) ?? [];
   }
 
-  /** O Worker informa no cabeçalho qual das transmissões é esta; o número vai no fim do link. */
+  /** O Worker informa no cabeçalho o código deste celular, que vai no começo do link. */
   private linkBase(req: Request, url: URL) {
-    const suffix = req.headers.get("X-Channel") ?? "";
-    return (token: string) => `${url.origin}/v/${token}${suffix}`;
+    const id = req.headers.get("X-Room") ?? "";
+    return (token: string) => `${url.origin}/v/${id}${token}`;
+  }
+
+  /** Cadastro feito pelo app; repetir só troca o nome. */
+  async enroll(name: string) {
+    const old = await this.ctx.storage.get<string>("name");
+    await this.ctx.storage.put("name", name);
+    if (old !== name) this.broadcast("viewer", { type: "name", name });
+  }
+
+  /** Nome da câmera, só para quem tem o link válido. */
+  async title(given: string): Promise<string> {
+    const token = await this.ctx.storage.get<string>("token");
+    return token && token === given ? ((await this.ctx.storage.get<string>("name")) ?? "") : "";
   }
 
   private live() {
@@ -138,6 +151,12 @@ export class Room extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     try {
+      if (url.pathname.startsWith("/api/owner/")) {
+        // A sala de um celular só existe depois do cadastro.
+        if (req.headers.get("X-Room") && !(await this.ctx.storage.get("name"))) {
+          return json({ error: "Celular não cadastrado" }, 401);
+        }
+      }
       switch (`${req.method} ${url.pathname}`) {
         case "GET /api/watch":
           return await this.acceptViewer(url);
@@ -183,6 +202,9 @@ export class Room extends DurableObject<Env> {
   private async acceptViewer(url: URL): Promise<Response> {
     const name = clean(url.searchParams.get("name"), 40);
     const given = url.searchParams.get("t") ?? "";
+    // Sala que nunca foi aberta por um celular: recusa sem gravar nada.
+    if (!(await this.ctx.storage.get("token"))) return this.reject(CLOSE.INVALID, "Link inválido");
+    const camera = (await this.ctx.storage.get<string>("name")) ?? "";
     const iceServers = await this.iceServers();
     const live = await this.live();
     const pushKey = (await this.vapid()).publicKey;
@@ -194,7 +216,7 @@ export class Room extends DurableObject<Env> {
     }
     const id = crypto.randomUUID();
     const { res, ws } = this.accept({ role: "viewer", id, name, token, lastChat: 0 });
-    this.send(ws, { type: "hello", id, live: !!live, iceServers, pushKey });
+    this.send(ws, { type: "hello", id, live: !!live, iceServers, pushKey, camera });
     await this.presence();
     return res;
   }

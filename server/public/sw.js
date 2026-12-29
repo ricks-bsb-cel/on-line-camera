@@ -11,8 +11,9 @@ self.addEventListener("push", (e) => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     // Quem já está vendo não precisa do aviso. Safari exige mostrar sempre.
     if (/Chrome\//.test(navigator.userAgent) && pages.some((p) => p.visibilityState === "visible" && new URL(p.url).pathname === link)) return;
-    await self.registration.showNotification("Começou agora!", {
-      body: "Transmissão ao vivo. Toque para assistir.",
+    const name = await (await (await caches.open("convite")).match(`/nome${scope}`))?.text();
+    await self.registration.showNotification(name || "Começou agora!", {
+      body: name ? "Começou agora! Toque para assistir." : "Transmissão ao vivo. Toque para assistir.",
       icon: "/icon-512.png", badge: "/badge.png", tag: "ao-vivo", renotify: true, lang: "pt-BR",
     });
   })());

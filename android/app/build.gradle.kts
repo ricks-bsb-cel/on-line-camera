@@ -19,8 +19,11 @@ android {
         applicationId = "br.onlinecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
+        // Fora do repositório: qual servidor usar e o código que permite cadastrar o celular nele.
+        buildConfigField("String", "SERVER_URL", "\"${signing.getProperty("serverUrl", "")}\"")
+        buildConfigField("String", "INSTALL_CODE", "\"${signing.getProperty("installCode", "")}\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             // Só para emulador: ./gradlew assembleRelease -Pemulador

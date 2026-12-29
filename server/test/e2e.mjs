@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as pathJoin } from "node:path";
@@ -15,6 +15,7 @@ const PORT = 8799, SFU_PORT = 8798, PUSH_PORT = 8797;
 const BASE = `http://localhost:${PORT}`;
 const KEY = "chave-de-teste-0123456789";
 const KEY2 = "segunda-chave-de-teste-0123";
+const CODE = "codigo-de-instalacao";
 const SHOTS = process.env.SHOTS;
 const AUTH = { Authorization: `Bearer ${KEY}` };
 
@@ -40,7 +41,7 @@ const pushServer = createServer((req, res) => {
 const state = mkdtempSync(pathJoin(tmpdir(), "olc-"));
 const vars = {
   SFU_BASE: `http://127.0.0.1:${SFU_PORT}/v1`, SFU_APP_ID: "app-teste", SFU_APP_TOKEN: "token-teste",
-  OWNER_KEY: KEY, OWNER_KEY_2: KEY2, MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
+  OWNER_KEY: KEY, MAX_DEVICES: "1", INSTALL_HASH: createHash("sha256").update(CODE).digest("hex"), MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
 };
 const wrangler = spawn(
   "npx",
@@ -215,10 +216,20 @@ try {
   // --- Segundo aparelho, com chave própria ---
   const inbox2 = [];
   const auth2 = { Authorization: `Bearer ${KEY2}` };
+  const register = (key, body) => fetch(`${BASE}/api/owner/register`, {
+    method: "POST", headers: { Authorization: `Bearer ${key}` }, body: JSON.stringify(body),
+  }).then((r) => r.status);
+  assert.equal((await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: auth2 })).status, 401, "sem cadastro não entra");
+  assert.equal(await register(KEY2, { name: "Quintal", code: "errado" }), 403);
+  assert.equal(await register(KEY2, { name: " ", code: CODE }), 400);
+  assert.equal(await register(KEY2, { name: "Quintal", code: CODE }), 200);
+  assert.equal(await register(KEY2, { name: "Quintal da Lu", code: CODE }), 200, "repetir troca o nome");
+  assert.equal(await register("terceira-chave-de-teste-01", { name: "Outra", code: CODE }), 403, "limite de celulares");
+  assert.equal(await register(KEY, { name: "Sala" }), 200, "o celular original não precisa do código");
   const owner2 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });
   owner2.on("message", (d) => inbox2.push(JSON.parse(d)));
   const hello2 = await until("hello do segundo aparelho", () => inbox2.find((m) => m.type === "hello"));
-  assert.match(hello2.link, /\/v\/[\w-]{22}2$/);
+  assert.match(hello2.link, /\/v\/[\w-]{30}$/);
   assert.equal(hello2.live, false, "a transmissão do primeiro não aparece no segundo");
   await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: auth2 });
   assert.notEqual(last("live").live, false, "pausar o segundo não pausa o primeiro");
@@ -229,9 +240,11 @@ try {
   await outro.fill("#text", "só no segundo"); await outro.press("#text", "Enter");
   await until("chat do segundo", () => inbox2.some((m) => m.type === "chat" && m.text === "só no segundo"));
   assert.ok(!inbox.some((m) => m.text === "só no segundo"));
-  assert.equal((await fetch(`${hello2.link}/app.webmanifest`).then((r) => r.json())).id, "/2");
-  await gate(await join("Curioso", hello2.link.slice(0, -1)), "Este link não vale mais");
-  step("segundo aparelho: link, pessoas, conversa e pausa separados do primeiro");
+  assert.equal((await fetch(`${hello2.link}/app.webmanifest`).then((r) => r.json())).name, "Quintal da Lu");
+  await until("nome da câmera", async () => (await outro.textContent("#camera")) === "Quintal da Lu");
+  assert.equal((await fetch(`${BASE}/api/camera?t=${"x".repeat(30)}`).then((r) => r.json())).name, "");
+  await gate(await join("Curioso", `${BASE}/v/${hello2.link.slice(-22)}`), "Este link não vale mais");
+  step("cada celular se cadastra e ganha link, pessoas, conversa e pausa separados do primeiro");
 
   const { link: link2 } = await post("revoke");
   assert.notEqual(link2, link);
@@ -242,7 +255,7 @@ try {
   assert.equal(last("presence").alerts, 0, "o link antigo leva junto os avisos");
   assert.deepEqual(people2(), ["Outro"], "revogar um link não mexe no outro");
   const novo2 = await fetch(`${BASE}/api/owner/revoke`, { method: "POST", headers: auth2 }).then((r) => r.json());
-  assert.match(novo2.link, /\/v\/[\w-]{22}2$/);
+  assert.match(novo2.link, /\/v\/[\w-]{30}$/);
   assert.notEqual(novo2.link, hello2.link);
   await until("segundo revogado", () => people2().length === 0);
   owner2.terminate();

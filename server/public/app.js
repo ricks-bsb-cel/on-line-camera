@@ -3,7 +3,7 @@ const token = location.pathname.match(/^\/v\/([\w-]+)$/)?.[1];
 const video = $("video");
 
 let ws, pc, iceServers = [];
-let name = "", myId = "", pushKey = "";
+let name = "", myId = "", pushKey = "", camera = "";
 let live = false, ended = false;
 let round = 0;            // identifica a assinatura atual; respostas antigas são ignoradas
 let wsDelay = 1000, subDelay = 2000, subTimer, wsTimer, pongAt = 0;
@@ -31,6 +31,14 @@ function cover(title, text = "") {
 }
 
 const waiting = () => cover("Aguardando a transmissão", "O vídeo aparece aqui assim que ela começar. Enquanto isso, dá para conversar.");
+
+function showCamera(title) {
+  camera = title || "";
+  document.title = camera ? `${camera} ao vivo` : "Transmissão ao vivo";
+  $("camera").textContent = camera;
+  $("camera").hidden = !camera;
+  if (camera && !ended && !$("join-fields").hidden) $("gate-title").textContent = camera;
+}
 
 /** A mesma pessoa mantém a mesma cor. */
 const color = (who) => "c" + [...who].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 9973, 7) % 6;
@@ -165,8 +173,8 @@ let wantAlert = false;
 async function syncPush(key) {
   if (!canPush || Notification.permission !== "granted") return;
   try {
-    // Links terminados em número são de outro aparelho: registro próprio, para um não tomar o aviso do outro.
-    const own = /^[\w-]{22}[2-9]$/.test(token);
+    // Um registro por câmera, para o aviso de uma não tomar o lugar do de outra. Só a original usa a raiz.
+    const own = token.length === 30;
     const reg = await navigator.serviceWorker.register("/sw.js", { scope: own ? location.pathname : "/" });
     const worker = reg.active ?? reg.waiting ?? reg.installing;
     if (worker && worker.state !== "activated") {
@@ -182,7 +190,9 @@ async function syncPush(key) {
     const current = sub?.options.applicationServerKey && new Uint8Array(sub.options.applicationServerKey);
     if (sub && String(current) !== String(raw)) { await sub.unsubscribe(); sub = null; }
     sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
-    if (!own) await (await caches.open("convite")).put("/link", new Response(location.pathname));
+    const cache = await caches.open("convite");
+    if (!own) await cache.put("/link", new Response(location.pathname));
+    await cache.put(`/nome${own ? location.pathname : "/"}`, new Response(camera));
     send({ type: "push", endpoint: sub.endpoint, on: true });
   } catch (e) {
     console.error(e);
@@ -250,8 +260,10 @@ function connect() {
         live = msg.live;
         live ? subscribe() : (dropPeer(), waiting());
         pushKey = msg.pushKey;
+        showCamera(msg.camera);
         syncPush(pushKey);
         break;
+      case "name": showCamera(msg.name); syncPush(pushKey); break;
       case "live":
         live = true;
         subDelay = 2000;
@@ -357,6 +369,7 @@ if (token) {
   } catch {}
   $("alert-row").hidden = !canPush || (isApple && !installed) || Notification.permission === "denied";
   $("ios-open").hidden = !isApple || installed;
+  fetch(`/api/camera?t=${encodeURIComponent(token)}`).then((r) => r.json()).then((r) => camera || showCamera(r.name)).catch(() => {});
 } else {
   closeGate("Falta o convite", "Abra o link que você recebeu de quem está transmitindo.");
 }
