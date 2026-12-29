@@ -294,7 +294,8 @@ try {
     await admin.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     return false;
   });
-  const picture = (await outro.screenshot({ type: "jpeg", quality: 50 })).toString("base64");
+  // Completada até passar do limite das mensagens comuns: uma cena detalhada pode chegar lá.
+  const picture = Buffer.concat([await outro.screenshot({ type: "jpeg", quality: 50 }), Buffer.alloc(60_000)]).toString("base64");
   owner.on("message", (d) => { if (JSON.parse(d).type === "snap") owner.send(JSON.stringify({ type: "thumb", jpeg: picture })); });
   owner.send(JSON.stringify({ type: "remote", start: false, thumb: true }));
   owner.send(JSON.stringify({ type: "battery", level: 82, charging: true }));

@@ -428,7 +428,10 @@ export class Room extends DurableObject<Env> {
   // ---------- Mensagens ----------
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    if (typeof raw !== "string" || raw.length > 64_000) return;
+    if (typeof raw !== "string") return;
+    // Só a miniatura, que vem do dono, pode passar do tamanho de uma mensagem comum.
+    const thumb = raw.length <= 400_000 && raw.startsWith('{"type":"thumb"') && this.ctx.getTags(ws).includes("owner");
+    if (raw.length > 64_000 && !thumb) return;
     let msg: any;
     try {
       msg = JSON.parse(raw);
