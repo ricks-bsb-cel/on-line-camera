@@ -62,4 +62,5 @@ Um APK assinado com outra chave só instala depois de remover o anterior.
 ## Publicação
 
 O Cloudflare publica a pasta `server/` sozinho a cada envio para a branch `main` (Workers Builds, comando
-`npx wrangler deploy`). As chaves ficam só no painel, em Variables and Secrets do Worker.
+`npx wrangler deploy`). As chaves ficam só no painel, em Variables and Secrets do Worker,
+sempre com o tipo **Secret**; `keep_vars` no `wrangler.jsonc` evita que uma publicação apague as demais.
