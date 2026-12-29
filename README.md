@@ -58,3 +58,8 @@ Um APK assinado com outra chave só instala depois de remover o anterior.
 - A câmera precisa oferecer MJPEG ou vídeo sem compressão por USB. H.264 por USB ainda não é lido.
 - O nome digitado pelo espectador não é verificado.
 - Remover uma pessoa não a bloqueia; para isso, revogue o link.
+
+## Publicação
+
+O Cloudflare publica a pasta `server/` sozinho a cada envio para a branch `main` (Workers Builds, comando
+`npx wrangler deploy`). As chaves ficam só no painel, em Variables and Secrets do Worker.
