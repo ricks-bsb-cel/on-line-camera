@@ -66,7 +66,21 @@ class Publisher(private val context: Context) {
         audioTrack = factory.createAudioTrack("audio", audioSource)
     }
 
-    fun onFrame(frame: VideoFrame) = videoSource.capturerObserver.onFrameCaptured(frame)
+    private val snapshot = java.util.concurrent.atomic.AtomicReference<((ByteArray) -> Unit)?>(null)
+    private val drawing = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    fun onFrame(frame: VideoFrame) {
+        videoSource.capturerObserver.onFrameCaptured(frame)
+        val want = snapshot.getAndSet(null) ?: return
+        frame.retain()
+        drawing.execute {
+            runCatching { Snapshot.jpeg(frame) }.onFailure { Journal.add("Miniatura: ${it.message}") }.getOrNull()?.let(want)
+            frame.release()
+        }
+    }
+
+    /** Entrega o próximo quadro como uma imagem pequena. */
+    fun snapshot(done: (ByteArray) -> Unit) = snapshot.set(done)
 
     fun setQuality(lines: Int) = videoSource.adaptOutputFormat(lines * 16 / 9, lines, 30)
 

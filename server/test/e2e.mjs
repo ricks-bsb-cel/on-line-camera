@@ -282,9 +282,8 @@ try {
   // --- Administração ---
   assert.equal((await fetch(`${BASE}/api/admin/cameras`)).status, 401);
   assert.equal((await fetch(`${BASE}/api/admin/login`, { method: "POST", headers: { Origin: "https://outro.site" }, body: '{"password":"senha-admin"}' })).status, 403);
-  const admin = await (await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2 })).newPage();
+  const admin = await (await browser.newContext({ viewport: { width: 1180, height: 760 }, deviceScaleFactor: 2 })).newPage();
   admin.on("pageerror", (e) => errors.push(String(e)));
-  admin.on("dialog", (d) => d.accept());
   await admin.goto(`${BASE}/admin`);
   await admin.fill("#password", "errada"); await admin.click("#login button");
   await until("senha errada no admin", async () => (await admin.textContent("#login-error")) === "Senha incorreta");
@@ -292,23 +291,41 @@ try {
   const row = (name) => admin.locator("#cameras li", { hasText: name });
   const says = (name, text) => until(`${name}: ${text}`, async () => {
     if ((await row(name).count()) && (await row(name).textContent()).includes(text)) return true;
-    await admin.click("#refresh");
+    await admin.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     return false;
   });
+  const picture = (await outro.screenshot({ type: "jpeg", quality: 50 })).toString("base64");
+  owner.on("message", (d) => { if (JSON.parse(d).type === "snap") owner.send(JSON.stringify({ type: "thumb", jpeg: picture })); });
+  owner.send(JSON.stringify({ type: "remote", start: false, thumb: true }));
+  owner.send(JSON.stringify({ type: "battery", level: 82, charging: true }));
+  owner2.send(JSON.stringify({ type: "battery", level: 14, charging: false }));
+  owner2.send(JSON.stringify({ type: "battery", level: 900 }));
   await says("Sala", "Ao vivo"); await says("Quintal da Lu", "1 pessoa esperando");
+  await says("Sala", "82%"); await says("Quintal da Lu", "14%");
+  await until("miniatura", () => admin.evaluate(() => document.querySelector("#live .pic").naturalWidth > 0));
+  assert.equal((await fetch(`${BASE}/api/admin/thumb?id=`)).status, 401);
   const [tv] = await Promise.all([admin.waitForEvent("popup"), row("Sala").getByText("Assistir").click()]);
   tv.on("pageerror", (e) => errors.push(String(e)));
   await playing(tv);
   await until("administrador visível para quem transmite", () => people().includes("Administrador"));
   await tv.close();
-  assert.equal(await row("Quintal da Lu").getByText("Ligar transmissão").count(), 0, "sem autorização do dono, não há botão");
+  assert.equal(await row("Quintal da Lu").getByText("Ligar").count(), 0, "sem autorização do dono, não há botão");
   owner2.send(JSON.stringify({ type: "remote", start: true }));
-  await says("Quintal da Lu", "Ligar transmissão");
-  if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin.png") });
-  await row("Quintal da Lu").getByText("Ligar transmissão").click();
+  await says("Quintal da Lu", "Em espera");
+  if (SHOTS) {
+    await admin.screenshot({ path: pathJoin(SHOTS, "admin.png") });
+    await admin.setViewportSize({ width: 390, height: 780 }); await admin.screenshot({ path: pathJoin(SHOTS, "admin-cel.png") });
+    await admin.setViewportSize({ width: 1180, height: 760 });
+  }
+  await row("Quintal da Lu").getByText("Ligar").click();
   await until("ordem de ligar", () => inbox2.some((m) => m.type === "command" && m.live === true));
   assert.ok(!inbox.some((m) => m.type === "command"), "a ordem vai só para aquela câmera");
-  await row("Quintal da Lu").getByText("Desativar").click();
+  const more = async (name, option) => {
+    await row(name).getByLabel(`Mais opções de ${name}`).click();
+    if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-mais.png") });
+    await admin.click(option);
+  };
+  await more("Quintal da Lu", "#more-block");
   await says("Quintal da Lu", "Desativada");
   await gate(outro, "Este link não vale mais");
   await until("app derrubado", () => owner2.readyState === WebSocket.CLOSED);
@@ -321,19 +338,21 @@ try {
   const owner3 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });
   const back = await new Promise((r) => owner3.once("message", (d) => r(JSON.parse(d))));
   assert.equal(back.link, hello2.link, "reativar mantém o link");
-  step("admin: senha, lista, assistir, desativar corta tudo e reativar mantém o link");
+  step("admin: senha, lista, bateria, miniatura, assistir, desativar corta tudo e reativar mantém o link");
   const novo2 = await fetch(`${BASE}/api/owner/revoke`, { method: "POST", headers: auth2 }).then((r) => r.json());
   assert.match(novo2.link, /\/v\/[\w-]{30}$/);
   assert.notEqual(novo2.link, hello2.link);
   owner3.close();
   await says("Quintal da Lu", "Desligada");
-  await admin.click("#pause"); await until("pausado", () => admin.isChecked("#pause"));
-  await row("Quintal da Lu").getByText("Excluir").click();
+  await admin.click("#open"); await until("pausado", async () => (await fetch(`${BASE}/api/owner/register`, {
+    method: "POST", headers: { Authorization: "Bearer quarta-chave-de-teste-02" }, body: JSON.stringify({ name: "X", code: CODE }),
+  }).then((r) => r.json())).error.includes("pausados"));
+  await more("Quintal da Lu", "#more-remove");
   await until("câmera excluída", async () => (await row("Quintal da Lu").count()) === 0);
   assert.equal(await register(KEY2, { name: "Volta", code: CODE }), 403, "cadastros pausados");
   assert.equal(await register(KEY, { name: "Sala" }), 200, "pausa não afeta quem já existe");
-  await admin.click("#pause"); await until("liberado", async () => !(await admin.isChecked("#pause")));
-  assert.equal(await register(KEY2, { name: "Volta", code: CODE }), 200);
+  await admin.click("#open");
+  await until("liberado", async () => (await register(KEY2, { name: "Volta", code: CODE })) === 200);
   await admin.click("#logout");
   await until("saiu", () => admin.isVisible("#login"));
   step("admin: excluir abre vaga e pausar barra só cadastros novos");

@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-let timer, busy = false;
+let timer;
 
 async function call(path, body) {
   const res = await fetch(`/api/admin/${path}`, body ? { method: "POST", body: JSON.stringify(body) } : {});
@@ -13,6 +13,7 @@ const explain = (e) => (e.status ? e.message : "Sem conexão. Tente de novo.");
 function showLogin(e) {
   clearInterval(timer);
   $("panel").hidden = true;
+  $("more").close();
   $("login").hidden = false;
   if (e?.ready === false) {
     $("login-error").textContent = "Falta cadastrar a senha ADMIN_PASSWORD no Cloudflare, com pelo menos 8 caracteres.";
@@ -21,13 +22,17 @@ function showLogin(e) {
 }
 
 const people = (n) => (n === 1 ? "1 pessoa" : `${n} pessoas`);
+const POLL_MS = 10000;
+const LOW = 20;
 
-function describe(c) {
-  if (c.blocked) return ["off", "Desativada"];
-  if (c.live) return ["live", `Ao vivo, ${c.viewers ? `${people(c.viewers)} assistindo` : "ninguém assistindo"}`];
-  const waiting = c.viewers ? `, ${people(c.viewers)} esperando` : "";
-  return c.online ? ["on", `App aberto, sem transmitir${waiting}`] : ["", `Desligada${waiting}`];
-}
+const icon = {
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" fill="currentColor" stroke="none"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.500" fill="currentColor" stroke="none"/></svg>',
+  power: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v8M7 7a7 7 0 1 0 10 0"/></svg>',
+  more: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></g></svg>',
+  eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  bolt: '<svg viewBox="0 0 10 14" aria-hidden="true"><path d="M6 0 0 8h4l-1 6 7-8H6z"/></svg>',
+};
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -36,57 +41,199 @@ function el(tag, cls, text) {
   return e;
 }
 
-function draw({ cameras, paused, used, max }) {
-  const rank = (c) => (c.blocked ? 3 : c.live ? 0 : c.online ? 1 : 2);
-  cameras.sort((a, b) => rank(a) - rank(b) || b.at - a.at);
-  const live = cameras.filter((c) => c.live).length;
-  $("summary").textContent = `${live ? `${live} ao vivo agora` : "Nenhuma ao vivo agora"}. ${used} de ${max} vagas de cadastro usadas.`;
-  $("pause").checked = paused;
-  $("cameras").replaceChildren(...cameras.map((c) => {
-    const name = c.name || (c.main ? "Celular original" : "Sem nome");
-    const [cls, state] = describe(c);
-    const li = el("li", cls), info = el("div", "info"), buttons = el("div", "buttons");
-    info.append(el("p", "name", name), el("p", "state", state),
-      el("p", "since", c.main ? "Seu celular original" : `Cadastrada em ${new Date(c.at).toLocaleDateString("pt-BR")}`));
-    if (c.online && !c.live && !c.remote?.start) info.append(el("p", "since", "Não autorizou ligar de longe"));
-    if (!c.main && !c.online && !c.live && !c.blocked) {
-      const del = el("button", "quiet", "Excluir");
-      del.onclick = () => confirm(`Excluir “${name}”? O link dela deixa de existir e a vaga fica livre. Se o app for aberto de novo, ele se cadastra com um link novo.`) && act("remove", { id: c.id });
-      buttons.append(del);
-    }
-    if (c.link && (c.live || c.online)) {
-      const see = el("a", "", "Assistir");
-      see.href = `${c.link}#admin`;
-      see.target = "_blank";
-      see.rel = "noopener";
-      buttons.append(see);
-    }
-    if (c.remote && (c.live || c.remote.start)) {
-      const power = el("button", "", c.live ? "Parar" : "Ligar transmissão");
-      power.onclick = async () => {
-        power.disabled = true;
-        await act("live", { id: c.id, on: !c.live });
-        // O celular leva alguns segundos para abrir a câmera.
-        for (const ms of [2000, 5000, 9000, 14000]) setTimeout(() => act("cameras"), ms);
-      };
-      buttons.append(power);
-    }
-    const block = el("button", c.blocked ? "" : "stop", c.blocked ? "Reativar" : "Desativar");
-    block.onclick = () => (c.blocked || confirm(`Desativar “${name}”? A transmissão para na hora, quem assiste é desconectado e o link fica sem funcionar até você reativar.`)) && act("block", { id: c.id, on: !c.blocked });
-    buttons.append(block);
-    li.append(info, buttons);
-    return li;
-  }));
+/** `html` é sempre um ícone fixo daqui; nomes de câmera entram só como texto. */
+function button(cls, html, text, label, run) {
+  const b = el("button", cls);
+  b.type = "button";
+  b.innerHTML = html;
+  if (text) b.append(text);
+  if (label) { b.setAttribute("aria-label", label); b.title = label; }
+  b.onclick = run;
+  return b;
 }
 
-async function act(path, body) {
-  if (busy) return;
-  busy = true;
+const nameOf = (c) => c.name || (c.main ? "Celular original" : "Sem nome");
+
+function state(c) {
+  if (c.blocked) return "Desativada";
+  if (c.live) return "Ao vivo";
+  const waiting = c.viewers ? `, ${people(c.viewers)} esperando` : "";
+  if (!c.online) return `Desligada${waiting}`;
+  return `${c.remote?.start ? "Em espera" : "App aberto"}${waiting}`;
+}
+
+const tiles = new Map();
+/** Câmeras com ordem de ligar ou parar em andamento, e até quando esperar. */
+const pending = new Map();
+
+function tileFor(c) {
+  let t = tiles.get(c.id);
+  if (t) return t;
+  const li = el("li", "tile"), pic = el("img", "pic"), none = el("p", "none");
+  const top = el("div", "line"), bottom = el("div", "line"), tag = el("div", "tag"), battery = el("div", "battery");
+  const name = el("strong", "name"), tools = el("div", "tools");
+  pic.alt = "";
+  pic.hidden = true;
+  top.append(tag, battery);
+  bottom.append(name, tools);
+  li.append(pic, none, top, bottom);
+  t = { li, pic, none, tag, battery, name, tools, drawn: "" };
+  tiles.set(c.id, t);
+  return t;
+}
+
+function paint(c) {
+  const t = tileFor(c);
+  const wait = pending.get(c.id);
+  if (wait && (wait.on === c.live || Date.now() > wait.until)) pending.delete(c.id);
+  const busyWith = pending.get(c.id);
+  // Só redesenha o que mudou, para não tirar o foco nem piscar a imagem.
+  const now = JSON.stringify([c, busyWith?.on]);
+  if (now === t.drawn) return t;
+  t.drawn = now;
+  t.camera = c;
+  t.li.className = `tile ${c.live ? "live" : c.blocked || !c.online ? "quiet" : ""}`;
+  t.name.textContent = nameOf(c);
+  t.tag.textContent = state(c);
+  if (c.live) {
+    const n = el("span");
+    n.innerHTML = icon.eye;
+    n.append(String(c.viewers));
+    n.title = `${people(c.viewers)} assistindo`;
+    t.tag.append(n);
+  } else {
+    t.pic.hidden = true;
+    t.pic.removeAttribute("src");
+  }
+  t.none.hidden = !c.live || !t.pic.hidden;
+  t.none.textContent = c.thumb ? "Carregando a imagem" : "Para ver a miniatura, atualize o app deste celular";
+  t.battery.hidden = !c.battery;
+  if (c.battery) {
+    const { level, charging } = c.battery;
+    t.battery.className = `battery ${level < LOW && !charging ? "low" : ""}`;
+    const box = el("i"), fill = el("b");
+    fill.style.width = `${level}%`;
+    box.append(fill);
+    t.battery.replaceChildren(box, `${level}%`);
+    if (charging) t.battery.insertAdjacentHTML("beforeend", icon.bolt);
+    t.battery.title = `Bateria em ${level}%${charging ? ", na tomada" : ""}`;
+  }
+  const tools = [], name = nameOf(c);
+  if (c.live && c.link) {
+    const see = el("a", "watch");
+    see.innerHTML = icon.play;
+    see.append("Assistir");
+    see.href = `${c.link}#admin`;
+    see.target = "_blank";
+    see.rel = "noopener";
+    tools.push(see);
+  }
+  if (c.remote && c.live) tools.push(button("", icon.stop, "", `Parar a transmissão de ${name}`, () => power(c, false)));
+  else if (c.remote?.start) tools.push(button("", icon.power, busyWith ? "Ligando" : "Ligar", "", () => power(c, true)));
+  if (busyWith) tools.at(-1)?.setAttribute("disabled", "");
+  if (c.blocked) tools.push(button("", "", "Reativar", "", () => act("block", { id: c.id, on: false })));
+  else tools.push(button("", icon.more, "", `Mais opções de ${name}`, () => openMore(c.id)));
+  t.tools.replaceChildren(...tools);
+  return t;
+}
+
+async function power(c, on) {
+  // O celular leva alguns segundos para abrir a câmera.
+  pending.set(c.id, { on, until: Date.now() + 30000 });
+  if (!(await act("live", { id: c.id, on }))) pending.delete(c.id);
+  for (const ms of [2000, 5000, 15000, 31000]) setTimeout(() => act("cameras"), ms);
+}
+
+function place(list, cameras) {
+  const items = cameras.map((c) => paint(c).li);
+  if (items.length !== list.children.length || items.some((li, i) => list.children[i] !== li)) list.replaceChildren(...items);
+}
+
+function draw({ cameras, paused, used, max }) {
+  for (const c of cameras) c.thumb = !!(c.live && c.remote?.thumb);
+  const rank = (c) => (c.blocked ? 3 : !c.online ? 2 : c.remote?.start ? 0 : 1);
+  const live = cameras.filter((c) => c.live).sort((a, b) => b.main - a.main || a.at - b.at);
+  const rest = cameras.filter((c) => !c.live).sort((a, b) => rank(a) - rank(b) || a.at - b.at);
+  const ids = new Set(cameras.map((c) => c.id));
+  for (const id of tiles.keys()) if (!ids.has(id)) tiles.delete(id);
+  place($("live"), live);
+  place($("rest"), rest);
+  $("title").textContent = !live.length ? "Nenhuma câmera ao vivo" : live.length === 1 ? "1 câmera ao vivo" : `${live.length} câmeras ao vivo`;
+  document.title = live.length ? `${live.length} ao vivo, câmeras` : "Câmeras, administração";
+  $("open").checked = !paused;
+  $("slots").textContent = `${used} de ${max} cadastros usados.`;
+  if ($("more").open) fillMore();
+  live.filter((c) => c.thumb).forEach(thumb);
+}
+
+const loading = new Set();
+
+/** O servidor pede a foto ao celular na hora; a anterior fica na tela até a nova chegar. */
+function thumb(c) {
+  if (loading.has(c.id)) return;
+  loading.add(c.id);
+  const img = new Image();
+  img.onload = () => {
+    loading.delete(c.id);
+    const t = tiles.get(c.id);
+    if (!t?.camera.live) return;
+    // Já decodificada: troca sem piscar.
+    t.pic.replaceWith(img);
+    img.className = "pic";
+    img.alt = "";
+    t.pic = img;
+    t.none.hidden = true;
+  };
+  img.onerror = () => loading.delete(c.id);
+  img.src = `/api/admin/thumb?id=${encodeURIComponent(c.id)}&t=${Date.now()}`;
+}
+
+// ---------- Mais opções ----------
+
+let chosen = null;
+
+function openMore(id) {
+  chosen = id;
+  fillMore();
+  $("more").showModal();
+}
+
+function fillMore() {
+  const c = tiles.get(chosen)?.camera;
+  if (!c) return $("more").close();
+  $("more-name").textContent = nameOf(c);
+  const facts = [
+    ["Estado", c.live ? `Ao vivo, ${c.viewers ? `${people(c.viewers)} assistindo` : "ninguém assistindo"}` : state(c)],
+    ["Bateria", c.battery ? `${c.battery.level}%${c.battery.charging ? ", na tomada" : ""}` : "Sem informação"],
+    ["Ligar de longe", !c.online ? "Sem informação" : c.remote?.start ? "Autorizado" : "Não autorizado pelo dono"],
+    ["Cadastro", c.main ? "Seu celular original" : new Date(c.at).toLocaleDateString("pt-BR")],
+  ];
+  $("more-facts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", "", k), el("dd", "", v)]));
+  const removable = !c.main && !c.online && !c.live && !c.blocked;
+  $("more-remove").hidden = $("more-remove-text").hidden = !removable;
+}
+
+async function choose(path, body) {
+  $("more").close();
+  await act(path, body);
+}
+$("more-block").addEventListener("click", () => choose("block", { id: chosen, on: true }));
+$("more-remove").addEventListener("click", () => choose("remove", { id: chosen }));
+$("more-close").addEventListener("click", () => $("more").close());
+$("more").addEventListener("click", (e) => e.target === $("more") && $("more").close());
+
+// Uma chamada por vez: respostas fora de ordem mostrariam um estado antigo.
+let queue = Promise.resolve();
+const act = (path, body) => (queue = queue.then(() => run(path, body)));
+
+async function run(path, body) {
+  if ($("panel").hidden && path !== "cameras") return false;
   try {
     draw(await call(path, body));
     $("problem").hidden = true;
     $("login").hidden = true;
     $("panel").hidden = false;
+    return true;
   } catch (e) {
     if (e.status === 401) showLogin(e);
     else {
@@ -94,14 +241,13 @@ async function act(path, body) {
       $("problem").hidden = false;
       $("panel").hidden = false;
     }
-  } finally {
-    busy = false;
+    return false;
   }
 }
 
 function watch() {
   clearInterval(timer);
-  timer = setInterval(() => document.visibilityState === "visible" && act("cameras"), 15000);
+  timer = setInterval(() => document.visibilityState === "visible" && act("cameras"), POLL_MS);
   return act("cameras");
 }
 
@@ -117,8 +263,7 @@ $("login-form").addEventListener("submit", async (e) => {
     $("login-error").hidden = false;
   }
 });
-$("refresh").addEventListener("click", () => act("cameras"));
-$("pause").addEventListener("change", (e) => act("pause", { on: e.target.checked }));
+$("open").addEventListener("change", (e) => act("pause", { on: !e.target.checked }));
 $("logout").addEventListener("click", () => call("logout", {}).catch(() => {}).then(() => showLogin()));
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && !$("panel").hidden && act("cameras"));
 

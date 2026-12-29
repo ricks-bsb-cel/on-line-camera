@@ -200,6 +200,7 @@ class MainActivity : ComponentActivity() {
             Button(onClick = go, Modifier.fillMaxWidth().height(50.dp), enabled = ready, shape = RoundedCornerShape(8.dp)) {
                 Text("Criar meu link", fontWeight = FontWeight.Bold)
             }
+            Text("Quem administra o serviço também pode ver suas transmissões e a bateria deste celular.", color = Muted, fontSize = 13.sp)
         }
     }
 
@@ -480,6 +481,10 @@ class MainActivity : ComponentActivity() {
                 }
                 Text(
                     "O administrador poderá ligar a câmera e o som deste celular quando quiser, mesmo com a tela apagada. Uma notificação fica visível enquanto isso for possível, e outra avisa quando ele ligar. Gasta mais bateria: prefira deixar na tomada.",
+                    color = Muted, fontSize = 13.sp,
+                )
+                Text(
+                    "Com ou sem esta opção, o administrador vê a bateria deste celular e, enquanto você transmite, pode assistir e ver miniaturas da imagem.",
                     color = Muted, fontSize = 13.sp,
                 )
 

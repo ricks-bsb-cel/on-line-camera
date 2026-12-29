@@ -52,6 +52,14 @@ export class Registry extends DurableObject<Env> {
 
     if (route === "POST /logout") return this.session("", 0);
     if (route === "GET /cameras") return this.list();
+    if (route === "GET /thumb") {
+      const id = url.searchParams.get("id") ?? "";
+      const jpeg = !id || (await this.ctx.storage.get(`d:${id}`)) ? await roomFor(this.env, id).snapshot() : null;
+      if (!jpeg) return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+      return new Response(jpeg, {
+        headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+      });
+    }
     const body = (await req.json().catch(() => null)) as { id?: unknown; on?: unknown } | null;
     if (route === "POST /pause") {
       await this.ctx.storage.put("paused", body?.on === true);

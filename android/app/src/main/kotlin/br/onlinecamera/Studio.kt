@@ -144,6 +144,7 @@ class Studio(private val context: Context) {
         startCamera()
         connect()
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networks)
+        context.registerReceiver(power, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
     }
 
     /** Chamado quando a tela fecha de vez. No ar, tudo continua pelo serviço. */
@@ -151,6 +152,7 @@ class Studio(private val context: Context) {
         if (!started || ui.value.live != Live.OFF || prefs.remote) return
         started = false
         context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
+        context.unregisterReceiver(power)
         network = null
         if (prefs.phoneCamera) phone.stop() else camera.stop()
         disconnect()
@@ -208,7 +210,35 @@ class Studio(private val context: Context) {
     /** Conta ao servidor se o administrador pode ligar a transmissão agora. */
     private fun tellRemote() {
         val ready = prefs.remote && granted(Manifest.permission.CAMERA) && (onScreen || LiveService.active)
-        if (ui.value.online) socket?.send(JSONObject().put("type", "remote").put("start", ready).toString())
+        if (ui.value.online) socket?.send(JSONObject().put("type", "remote").put("start", ready).put("thumb", true).toString())
+    }
+
+    private var battery: Pair<Int, Boolean>? = null
+
+    private val power = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: android.content.Intent) {
+            val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val max = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+            if (level < 0 || max <= 0) return
+            val now = (level * 100 / max) to (i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0)
+            if (now == battery) return
+            battery = now
+            tellBattery()
+        }
+    }
+
+    private fun tellBattery() {
+        val (level, plugged) = battery ?: return
+        if (ui.value.online) socket?.send(JSONObject().put("type", "battery").put("level", level).put("charging", plugged).toString())
+    }
+
+    /** Miniatura pedida pelo painel. Só existe imagem enquanto este celular transmite. */
+    private fun onSnap() {
+        if (ui.value.live != Live.ON) return
+        publisher.snapshot { jpeg ->
+            val data = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+            scope.launch { socket?.send(JSONObject().put("type", "thumb").put("jpeg", data).toString()) }
+        }
     }
 
     private fun onCommand(on: Boolean) {
@@ -380,6 +410,7 @@ class Studio(private val context: Context) {
                 iceServers = m.optJSONArray("iceServers") ?: JSONArray()
                 ui.update { it.copy(online = true, serverError = null, link = m.getString("link")) }
                 tellRemote()
+                tellBattery()
                 // O app foi fechado no meio de uma transmissão: encerra a que ficou pendurada.
                 if (m.optBoolean("live") && ui.value.live == Live.OFF) scope.launch { runCatching { api.post("pause") } }
             }
@@ -396,6 +427,7 @@ class Studio(private val context: Context) {
                 record(if (mine) Kind.SENT else Kind.RECEIVED, m.getString("text"), if (mine) "" else m.getString("name"), m.getString("id"))
             }
             "heart" -> if (onAirSince > 0) ui.update { it.copy(hearts = it.hearts + 1) }
+            "snap" -> onSnap()
             "command" -> onCommand(m.optBoolean("live"))
             "notice" -> notice(m.getString("text"))
         }

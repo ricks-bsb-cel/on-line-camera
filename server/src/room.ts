@@ -17,7 +17,8 @@ interface Conn {
   lastChat: number;
   sfu?: { sessionId: string; mids: string[] };
   /** Só no transmissor: aceita ordens, e se o dono deixa ligar a transmissão de longe agora. */
-  remote?: { start: boolean };
+  remote?: { start: boolean; thumb?: boolean };
+  battery?: { level: number; charging: boolean };
 }
 
 export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } as const;
@@ -26,6 +27,7 @@ export const BLOCKED = "Esta câmera foi desativada pelo administrador.";
 const OWNER_GRACE_MS = 30_000;
 const MAX_CHAT = 500;
 const CHAT_INTERVAL_MS = 400;
+const THUMB_WAIT_MS = 6_000;
 const HEART_INTERVAL_MS = 150;
 /** O plano gratuito do Workers permite 50 chamadas externas por vez. */
 const MAX_PUSH = 40;
@@ -42,6 +44,17 @@ export function clean(text: unknown, max: number): string {
   if (typeof text !== "string") return "";
   const safe = text.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim();
   return Array.from(safe).slice(0, max).join("");
+}
+
+/** Aceita só uma imagem JPEG de verdade. */
+function decodeJpeg(data: unknown): Uint8Array | null {
+  if (typeof data !== "string") return null;
+  try {
+    const raw = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    return raw[0] === 0xff && raw[1] === 0xd8 && raw[2] === 0xff ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 export class Room extends DurableObject<Env> {
@@ -115,8 +128,32 @@ export class Room extends DurableObject<Env> {
       viewers: this.sockets("viewer").length,
       blocked: await this.isBlocked(),
       token: await this.ctx.storage.get<string>("token"),
-      remote: this.sockets("owner").find((o) => o.conn.remote)?.conn.remote ?? null,
+      // A conexão mais nova é a que vale, se uma antiga ainda não caiu.
+      remote: this.sockets("owner").findLast((o) => o.conn.remote)?.conn.remote ?? null,
+      battery: this.sockets("owner").findLast((o) => o.conn.battery)?.conn.battery ?? null,
     };
+  }
+
+  private thumb?: { promise: Promise<Uint8Array | null>; done: (jpeg: Uint8Array | null) => void };
+
+  /** Pede uma miniatura ao celular e a entrega a quem pediu. Nada é guardado. */
+  async snapshot(): Promise<Uint8Array | null> {
+    if (!(await this.live())) return null;
+    const phones = this.sockets("owner").filter((o) => o.conn.remote?.thumb);
+    if (!phones.length) return null;
+    // Dois painéis abertos dividem o mesmo pedido.
+    if (this.thumb) return this.thumb.promise;
+    let done!: (jpeg: Uint8Array | null) => void;
+    const promise = new Promise<Uint8Array | null>((resolve) => (done = resolve));
+    const mine = (this.thumb = { promise, done });
+    const timer = setTimeout(() => done(null), THUMB_WAIT_MS);
+    for (const { ws } of phones) this.send(ws, { type: "snap" });
+    try {
+      return await promise;
+    } finally {
+      clearTimeout(timer);
+      if (this.thumb === mine) this.thumb = undefined;
+    }
   }
 
   /** Pede ao celular para ligar ou parar; falso se ele não aceita. Quem decide ligar é o app, pela opção do dono. */
@@ -402,8 +439,14 @@ export class Room extends DurableObject<Env> {
     if (msg?.type === "chat") return this.chat(ws, conn, msg.text);
     if (msg?.type === "heart") return this.heart(ws, conn);
     if (conn.role === "owner" && msg?.type === "remote") {
-      return ws.serializeAttachment({ ...conn, remote: { start: msg.start === true } } satisfies Conn);
+      return ws.serializeAttachment({ ...conn, remote: { start: msg.start === true, thumb: msg.thumb === true } } satisfies Conn);
     }
+    if (conn.role === "owner" && msg?.type === "battery") {
+      const level = Math.round(Number(msg.level));
+      if (!(level >= 0 && level <= 100)) return;
+      return ws.serializeAttachment({ ...conn, battery: { level, charging: msg.charging === true } } satisfies Conn);
+    }
+    if (conn.role === "owner" && msg?.type === "thumb") return this.thumb?.done(decodeJpeg(msg.jpeg));
     if (conn.role !== "viewer") return;
     if (msg?.type === "push") return this.setPush(ws, conn, msg.endpoint, msg.on !== false);
     if (msg?.type === "subscribe") return this.subscribe(ws, conn, Number(msg.n) || 0);
