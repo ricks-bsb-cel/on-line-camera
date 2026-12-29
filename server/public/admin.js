@@ -57,7 +57,7 @@ function button(cls, html, text, label, run) {
 const nameOf = (c) => c.name || (c.main ? "Celular original" : "Sem nome");
 
 function state(c) {
-  if (c.blocked) return "Desativada";
+  if (c.blocked) return "Bloqueada";
   if (c.live) return "Ao vivo";
   const waiting = c.viewers ? `, ${people(c.viewers)} esperando` : "";
   if (!c.online) return `Desligada${waiting}`;
@@ -138,8 +138,8 @@ function paint(c) {
   if (c.remote && c.live) tools.push(button("", icon.stop, "", `Parar a transmissão de ${name}`, () => power(c, false)));
   else if (c.remote?.start) tools.push(button("", icon.power, busyWith ? "Ligando" : "Ligar", "", () => power(c, true)));
   if (busyWith) tools.at(-1)?.setAttribute("disabled", "");
-  if (c.blocked) tools.push(button("", "", "Reativar", "", () => act("block", { id: c.id, on: false })));
-  else tools.push(button("", icon.more, "", `Mais opções de ${name}`, () => openMore(c.id)));
+  if (c.blocked) tools.push(button("", "", "Desbloquear", "", () => act("block", { id: c.id, on: false })));
+  tools.push(button("", icon.more, "", `Mais opções de ${name}`, () => openMore(c.id)));
   t.tools.replaceChildren(...tools);
   return t;
 }
@@ -252,7 +252,11 @@ function fillMore() {
     ["Cadastro", c.main ? "Seu celular original" : new Date(c.at).toLocaleDateString("pt-BR")],
   ];
   $("more-facts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", "", k), el("dd", "", v)]));
-  const removable = !c.main && !c.online && !c.live && !c.blocked;
+  const removable = !c.main && !c.online && !c.live;
+  $("more-block").hidden = $("more-block-text").hidden = c.blocked;
+  $("more-remove-text").textContent = c.blocked
+    ? "O cartão e o link deixam de existir. O bloqueio também: se o app for aberto de novo naquele celular, ele pode se cadastrar com um link novo."
+    : "O link deixa de existir e a vaga fica livre. Se o app for aberto de novo, a câmera volta com um link novo.";
   $("more-remove").hidden = $("more-remove-text").hidden = !removable;
 }
 

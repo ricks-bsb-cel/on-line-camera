@@ -22,7 +22,7 @@ interface Conn {
 }
 
 export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } as const;
-export const BLOCKED = "Esta câmera foi desativada pelo administrador.";
+export const BLOCKED = "Esta câmera foi bloqueada pelo administrador.";
 /** Tolerância para o celular trocar de rede sem encerrar a transmissão. */
 const OWNER_GRACE_MS = 30_000;
 const MAX_CHAT = 500;
@@ -163,16 +163,16 @@ export class Room extends DurableObject<Env> {
     return hit.length > 0;
   }
 
-  /** Desativada: encerra a transmissão, derruba todos e recusa novas entradas. O link é guardado. */
+  /** Bloqueada: encerra a transmissão, derruba todos e recusa novas entradas. O link é guardado. */
   async setBlocked(on: boolean) {
     if (!on) return void (await this.ctx.storage.delete("blocked"));
     await this.ctx.storage.put("blocked", true);
-    await this.shut("Câmera desativada");
+    await this.shut("Câmera bloqueada");
   }
 
-  /** Apaga uma câmera desligada; falso se ela estiver em uso ou desativada. */
+  /** Apaga uma câmera desligada; falso se ela estiver em uso. */
   async wipe(): Promise<boolean> {
-    if (this.sockets("owner").length || (await this.live()) || (await this.isBlocked())) return false;
+    if (this.sockets("owner").length || (await this.live())) return false;
     await this.shut("Câmera excluída");
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -300,7 +300,7 @@ export class Room extends DurableObject<Env> {
     const given = url.searchParams.get("t") ?? "";
     // Sala que nunca foi aberta por um celular: recusa sem gravar nada.
     if (!(await this.ctx.storage.get("token"))) return this.reject(CLOSE.INVALID, "Link inválido");
-    if (await this.isBlocked()) return this.reject(CLOSE.INVALID, "Câmera desativada");
+    if (await this.isBlocked()) return this.reject(CLOSE.INVALID, "Câmera bloqueada");
     const camera = (await this.ctx.storage.get<string>("name")) ?? "";
     const iceServers = await this.iceServers();
     const live = await this.live();
@@ -325,7 +325,7 @@ export class Room extends DurableObject<Env> {
     const live = await this.live();
     await this.ctx.storage.put("origin", url.origin);
     await this.ctx.storage.deleteAlarm();
-    // Conferido de novo: a desativação pode ter chegado durante as consultas acima.
+    // Conferido de novo: o bloqueio pode ter chegado durante as consultas acima.
     if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
     this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, iceServers });

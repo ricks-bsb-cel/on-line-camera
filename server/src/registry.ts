@@ -79,7 +79,7 @@ export class Registry extends DurableObject<Env> {
     }
     if (route === "POST /remove" && id) {
       if (!(await roomFor(this.env, id).wipe())) {
-        return json({ error: "Só dá para excluir uma câmera desligada e que não esteja desativada." }, 409);
+        return json({ error: "Só dá para excluir uma câmera desligada." }, 409);
       }
       await this.ctx.storage.delete(`d:${id}`);
       return this.list();
