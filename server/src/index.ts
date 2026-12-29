@@ -9,6 +9,8 @@ export interface Env {
   SFU_APP_ID?: string;
   SFU_APP_TOKEN?: string;
   OWNER_KEY?: string;
+  /** Só nos testes: origem extra aceita para notificações. */
+  PUSH_TEST_ORIGIN?: string;
   TURN_KEY_ID?: string;
   TURN_KEY_TOKEN?: string;
 }
@@ -37,9 +39,28 @@ export default {
     const url = new URL(req.url);
     const room = () => env.ROOM.get(env.ROOM.idFromName("main"));
 
+    // Permite instalar o próprio convite na tela de início, que é o que o iPhone exige para notificar.
+    const app = url.pathname.match(/^\/v\/([\w-]{1,64})\/app\.webmanifest$/);
+    if (app) {
+      return Response.json(
+        {
+          name: "Transmissão ao vivo", short_name: "Ao vivo", lang: "pt-BR", display: "standalone",
+          id: "/", scope: "/", start_url: `/v/${app[1]}`, background_color: "#241018", theme_color: "#241018",
+          icons: [180, 512].map((n) => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png" })),
+        },
+        { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "no-cache" } },
+      );
+    }
+
     if (url.pathname.startsWith("/v/")) {
+      const token = url.pathname.match(/^\/v\/([\w-]{1,64})$/)?.[1];
       const page = await env.ASSETS.fetch(new URL("/", url));
-      const res = new Response(page.body, page);
+      const html = token
+        ? new HTMLRewriter()
+            .on("head", { element: (e) => void e.append(`<link rel="manifest" href="/v/${token}/app.webmanifest">`, { html: true }) })
+            .transform(page)
+        : page;
+      const res = new Response(html.body, html);
       for (const [k, v] of Object.entries(PAGE_HEADERS)) res.headers.set(k, v);
       return res;
     }

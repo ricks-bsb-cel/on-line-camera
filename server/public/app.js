@@ -3,7 +3,7 @@ const token = location.pathname.match(/^\/v\/([\w-]+)$/)?.[1];
 const video = $("video");
 
 let ws, pc, iceServers = [];
-let name = "", myId = "";
+let name = "", myId = "", pushKey = "";
 let live = false, ended = false;
 let round = 0;            // identifica a assinatura atual; respostas antigas são ignoradas
 let wsDelay = 1000, subDelay = 2000, subTimer, wsTimer, pongAt = 0;
@@ -16,6 +16,7 @@ function closeGate(title, text) {
   clearTimeout(subTimer);
   dropPeer();
   $("room").hidden = true;
+  $("ios").hidden = true;
   $("gate").hidden = false;
   $("join-fields").hidden = true;
   $("gate-title").textContent = title;
@@ -29,7 +30,10 @@ function cover(title, text = "") {
   $("badge").hidden = !!title;
 }
 
-const waiting = () => cover("Aguardando a transmissão", "O vídeo aparece aqui assim que ela começar.");
+const waiting = () => cover("Aguardando a transmissão", "O vídeo aparece aqui assim que ela começar. Enquanto isso, dá para conversar.");
+
+/** A mesma pessoa mantém a mesma cor. */
+const color = (who) => "c" + [...who].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 9973, 7) % 6;
 
 function addLine(cls, who, text) {
   const list = $("messages");
@@ -112,7 +116,81 @@ async function play() {
 
 function showMute() {
   $("mute").hidden = false;
-  $("mute").textContent = video.muted ? "Ligar som" : "Desligar som";
+  $("mute").classList.toggle("off", video.muted);
+  $("mute").setAttribute("aria-label", video.muted ? "Ligar som" : "Desligar som");
+}
+
+// ---------- Enquadramento ----------
+
+let fillChoice = null; // escolha manual, por toque duplo
+
+/** Preenche a tela quando o corte é pequeno; senão, mostra tudo sobre um fundo desfocado. */
+function frame() {
+  const { videoWidth: w, videoHeight: h } = video, box = $("stage").getBoundingClientRect();
+  if (!w || !h || !box.height) return;
+  const ratio = w / h / (box.width / box.height);
+  $("stage").classList.toggle("fill", fillChoice ?? Math.max(ratio, 1 / ratio) < 1.55);
+}
+video.addEventListener("resize", () => { fillChoice = null; frame(); });
+let upright = innerHeight > innerWidth;
+addEventListener("resize", () => {
+  if (upright !== innerHeight > innerWidth) { upright = !upright; fillChoice = null; }
+  frame();
+});
+$("stage").addEventListener("dblclick", () => {
+  fillChoice = !$("stage").classList.contains("fill");
+  frame();
+});
+const blur = $("blur").getContext("2d");
+setInterval(() => {
+  if (!document.hidden && video.videoWidth && !$("stage").classList.contains("fill")) blur.drawImage(video, 0, 0, 48, 48);
+}, 700);
+
+// O teclado do celular cobre a página: sobe a conversa sem encolher o vídeo.
+const vv = window.visualViewport;
+const keyboard = () => {
+  const covered = Math.max(0, innerHeight - vv.height - vv.offsetTop);
+  $("room").style.setProperty("--keyboard", `${vv.scale > 1.05 || covered < 60 ? 0 : covered}px`);
+};
+vv?.addEventListener("resize", keyboard);
+vv?.addEventListener("scroll", keyboard);
+
+// ---------- Avisos ----------
+
+const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+let wantAlert = false;
+
+async function syncPush(key) {
+  if (!canPush || Notification.permission !== "granted") return;
+  try {
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!wantAlert) {
+      if (sub) send({ type: "push", endpoint: sub.endpoint, on: false });
+      await sub?.unsubscribe();
+      return;
+    }
+    const raw = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const current = sub?.options.applicationServerKey && new Uint8Array(sub.options.applicationServerKey);
+    if (sub && String(current) !== String(raw)) { await sub.unsubscribe(); sub = null; }
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+    await (await caches.open("convite")).put("/link", new Response(location.pathname));
+    send({ type: "push", endpoint: sub.endpoint, on: true });
+  } catch (e) {
+    console.error(e);
+    if (wantAlert) addLine("notice", "", "Não consegui ativar o aviso neste navegador.");
+  }
+}
+
+function heartUp() {
+  const box = $("hearts");
+  if (box.children.length > 25) return;
+  const one = $("heart").firstElementChild.cloneNode(true);
+  one.addEventListener("animationend", () => one.remove());
+  box.append(one);
 }
 
 // Detecta imagem congelada (celular sem rede): a conexão com o servidor continua de pé.
@@ -166,6 +244,8 @@ function connect() {
         iceServers = msg.iceServers;
         live = msg.live;
         live ? subscribe() : (dropPeer(), waiting());
+        pushKey = msg.pushKey;
+        syncPush(pushKey);
         break;
       case "live":
         live = true;
@@ -181,8 +261,9 @@ function connect() {
         break;
       case "offer": onOffer(msg); break;
       case "sub_error": if (msg.n === round) retrySubscribe(); break;
-      case "count": $("count").textContent = msg.count === 1 ? "1 pessoa" : `${msg.count} pessoas`; break;
-      case "chat": addLine(msg.owner ? "owner" : "", msg.from === myId ? "Você" : msg.name, msg.text); break;
+      case "count": $("count").hidden = false; $("count-n").textContent = msg.count; break;
+      case "chat": addLine(msg.owner ? "owner" : color(msg.name), msg.from === myId ? "Você" : msg.name, msg.text); break;
+      case "heart": if (msg.from !== myId) heartUp(); break;
       case "notice": addLine("notice", "", msg.text); break;
     }
   };
@@ -218,10 +299,15 @@ $("join").addEventListener("submit", (e) => {
   name = $("name").value.trim();
   if (!name || !token) return;
   try { localStorage.setItem("name", name); } catch {}
+  wantAlert = !$("alert-row").hidden && $("alert").checked;
+  try { localStorage.setItem("alert", wantAlert ? "1" : "0"); } catch {}
   $("gate").hidden = true;
   $("room").hidden = false;
   cover("Entrando");
+  // O pedido precisa nascer do toque; a inscrição acontece quando o servidor responde.
+  const asked = wantAlert && Notification.permission === "default" ? Notification.requestPermission().catch(() => {}) : null;
   connect();
+  asked?.then(() => pushKey && syncPush(pushKey));
 });
 
 $("say").addEventListener("submit", (e) => {
@@ -239,14 +325,33 @@ $("mute").addEventListener("click", () => {
   showMute();
 });
 
+$("full").hidden = !document.documentElement.requestFullscreen || installed;
 $("full").addEventListener("click", () => {
   if (document.fullscreenElement) document.exitFullscreen();
-  else if ($("stage").requestFullscreen) $("stage").requestFullscreen().catch(() => {});
-  else video.webkitEnterFullscreen?.(); // iPhone
+  else document.documentElement.requestFullscreen().catch(() => {});
 });
 
+$("toggle-chat").addEventListener("click", () => {
+  const quiet = $("room").classList.toggle("quiet");
+  $("toggle-chat").setAttribute("aria-pressed", String(!quiet));
+  if (!quiet) $("messages").scrollTop = $("messages").scrollHeight;
+});
+
+$("heart").addEventListener("click", () => {
+  heartUp();
+  send({ type: "heart" });
+});
+
+$("ios-open").addEventListener("click", () => { $("gate").hidden = true; $("ios").hidden = false; });
+$("ios-close").addEventListener("click", () => { $("ios").hidden = true; $("gate").hidden = false; });
+
 if (token) {
-  try { $("name").value = localStorage.getItem("name") ?? ""; } catch {}
+  try {
+    $("name").value = localStorage.getItem("name") ?? "";
+    $("alert").checked = localStorage.getItem("alert") !== "0";
+  } catch {}
+  $("alert-row").hidden = !canPush || (isApple && !installed) || Notification.permission === "denied";
+  $("ios-open").hidden = !isApple || installed;
 } else {
   closeGate("Falta o convite", "Abra o link que você recebeu de quem está transmitindo.");
 }

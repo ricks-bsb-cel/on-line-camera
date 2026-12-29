@@ -17,15 +17,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection.PeerConnectionState
+import java.util.UUID
 
 data class Viewer(val id: String, val name: String)
-data class ChatLine(val id: String, val name: String, val text: String, val owner: Boolean)
 
 enum class Live { OFF, STARTING, ON, RECOVERING }
 
@@ -35,11 +36,15 @@ data class UiState(
     val serverError: String? = null,
     val link: String? = null,
     val camera: CameraState = CameraState.None,
+    val phone: Boolean = false,
     val modes: List<CaptureMode> = emptyList(),
     val live: Live = Live.OFF,
     val muted: Boolean = false,
     val viewers: List<Viewer> = emptyList(),
-    val chat: List<ChatLine> = emptyList(),
+    /** Quantos navegadores recebem o aviso de início. */
+    val alerts: Int = 0,
+    val hearts: Int = 0,
+    val chat: List<Entry> = emptyList(),
     val stats: LiveStats? = null,
     val notice: String? = null,
 )
@@ -54,14 +59,67 @@ class Studio(private val context: Context) {
     private val camera by lazy {
         UsbCamera(
             context, publisher.textures, prefs,
-            onState = { s -> scope.launch { onCamera(s) } },
+            onState = { s -> scope.launch { if (!prefs.phoneCamera) onCamera(s) } },
             onModes = { m -> scope.launch { ui.update { it.copy(modes = m) } } },
             onFrame = { publisher.onFrame(it) },
         )
     }
 
-    private val ui = MutableStateFlow(UiState(configured = prefs.configured))
+    private val phone by lazy {
+        PhoneCamera(
+            context, publisher.egl.eglBaseContext, prefs,
+            onState = { s -> scope.launch { if (prefs.phoneCamera) onCamera(s) } },
+            onFrame = { publisher.onFrame(it) },
+        )
+    }
+
+    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera))
     val state = ui.asStateFlow()
+
+    // Fila única: grava na ordem dos acontecimentos, sem travar a tela.
+    private val disk = Dispatchers.IO.limitedParallelism(1)
+    private val history = History(context)
+    private var onAirSince = 0L
+    private val audience = LinkedHashSet<String>()
+
+    init {
+        scope.launch {
+            val old = withContext(disk) { runCatching { history.last(MAX_ENTRIES) }.onFailure { Journal.add("Histórico: ${it.message}") }.getOrDefault(emptyList()) }
+            ui.update { it.copy(chat = old + it.chat) }
+            // O app foi encerrado no meio de uma transmissão: o fim exato não é conhecido.
+            val lastLive = old.lastOrNull { it.kind == Kind.START || it.kind == Kind.END }
+            if (lastLive?.kind == Kind.START && onAirSince == 0L) {
+                record(Kind.INFO, "A transmissão anterior foi interrompida: o app fechou.")
+            }
+        }
+    }
+
+    private fun record(kind: Kind, text: String, name: String = "", id: String = UUID.randomUUID().toString(), at: Long = System.currentTimeMillis()) {
+        val e = Entry(id, at, kind, name, text)
+        ui.update { s -> if (s.chat.any { it.id == id }) s else s.copy(chat = (s.chat + e).takeLast(MAX_ENTRIES)) }
+        scope.launch(disk) { runCatching { history.add(e) }.onFailure { Journal.add("Histórico: ${it.message}") } }
+    }
+
+    fun clearHistory() {
+        ui.update { it.copy(chat = emptyList()) }
+        scope.launch(disk) { runCatching { history.clear() } }
+        notice("Histórico apagado.")
+    }
+
+    private fun markStart() {
+        if (onAirSince > 0) return
+        onAirSince = System.currentTimeMillis()
+        audience.clear()
+        ui.update { it.copy(hearts = 0) }
+        audience += ui.value.viewers.map { it.name }
+        record(Kind.START, "Transmissão iniciada")
+    }
+
+    private fun markEnd() {
+        if (onAirSince == 0L) return
+        record(Kind.END, Timeline.summary(System.currentTimeMillis() - onAirSince, audience, ui.value.hearts))
+        onAirSince = 0
+    }
 
     private var started = false
     private var socket: WebSocket? = null
@@ -81,7 +139,7 @@ class Studio(private val context: Context) {
     fun start() {
         if (started) return
         started = true
-        if (granted(Manifest.permission.CAMERA)) camera.start()
+        startCamera()
         connect()
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networks)
     }
@@ -92,9 +150,41 @@ class Studio(private val context: Context) {
         started = false
         context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         network = null
-        camera.stop()
+        if (prefs.phoneCamera) phone.stop() else camera.stop()
         disconnect()
     }
+
+    private fun startCamera() {
+        if (!started || !granted(Manifest.permission.CAMERA)) return
+        if (prefs.phoneCamera) phone.start() else camera.start()
+    }
+
+    /** Fora do ar, a câmera do celular só fica aberta com o app na tela. */
+    fun visible(yes: Boolean) {
+        if (!prefs.phoneCamera) return
+        if (yes) startCamera() else if (ui.value.live == Live.OFF) phone.stop()
+    }
+
+    /** Troca entre a câmera USB e a do celular, inclusive no ar. */
+    fun usePhone(yes: Boolean) {
+        if (yes == prefs.phoneCamera) return
+        if (yes) camera.stop() else phone.stop()
+        prefs.phoneCamera = yes
+        Journal.add("Fonte: ${if (yes) "celular" else "USB"}")
+        onCamera(CameraState.None)
+        ui.update { it.copy(phone = yes) }
+        startCamera()
+        chooseMicrophone()
+        // O serviço precisa declarar o uso da câmera do celular enquanto a tela está aberta.
+        if (ui.value.live != Live.OFF) LiveService.start(context)
+    }
+
+    fun flipCamera() {
+        prefs.frontCamera = !prefs.frontCamera
+        phone.restart()
+    }
+
+    private fun chooseMicrophone() = publisher.selectMicrophone(prefs.cameraAudio && !prefs.phoneCamera)
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(n: Network) {
@@ -109,11 +199,11 @@ class Studio(private val context: Context) {
         }
     }
 
-    fun onCameraPermission() {
-        if (started) camera.start()
-    }
+    fun onCameraPermission() = startCamera()
 
-    fun retryCamera() = camera.retry()
+    fun retryCamera() {
+        if (prefs.phoneCamera) phone.restart() else camera.retry()
+    }
 
     private fun onCamera(s: CameraState) {
         val before = ui.value.camera
@@ -130,15 +220,15 @@ class Studio(private val context: Context) {
         ui.update { it.copy(configured = prefs.configured) }
         if (server) {
             pause()
-            ui.update { it.copy(link = null, viewers = emptyList(), chat = emptyList()) }
+            ui.update { it.copy(link = null, viewers = emptyList()) }
             connect()
         }
         if (video) {
             publisher.setQuality(prefs.lines)
-            camera.retry()
+            retryCamera()
             if (ui.value.live != Live.OFF) restart.update { it + 1 }
         }
-        publisher.selectMicrophone(prefs.cameraAudio)
+        chooseMicrophone()
     }
 
     // ---------- Servidor ----------
@@ -193,12 +283,15 @@ class Studio(private val context: Context) {
             "presence" -> {
                 val list = m.getJSONArray("viewers")
                 ui.update { s ->
-                    s.copy(viewers = (0 until list.length()).map { i -> list.getJSONObject(i).let { Viewer(it.getString("id"), it.getString("name")) } })
+                    s.copy(viewers = (0 until list.length()).map { i -> list.getJSONObject(i).let { Viewer(it.getString("id"), it.getString("name")) } }, alerts = m.optInt("alerts"))
                 }
+                if (onAirSince > 0) audience += ui.value.viewers.map { it.name }
             }
-            "chat" -> ui.update {
-                it.copy(chat = (it.chat + ChatLine(m.getString("id"), m.getString("name"), m.getString("text"), m.optBoolean("owner"))).takeLast(300))
+            "chat" -> {
+                val mine = m.optBoolean("owner")
+                record(if (mine) Kind.SENT else Kind.RECEIVED, m.getString("text"), if (mine) "" else m.getString("name"), m.getString("id"))
             }
+            "heart" -> if (onAirSince > 0) ui.update { it.copy(hearts = it.hearts + 1) }
             "notice" -> notice(m.getString("text"))
         }
     }
@@ -214,7 +307,8 @@ class Studio(private val context: Context) {
     fun revoke() = scope.launch {
         attempt("O link não foi revogado") {
             val res = api.post("revoke")
-            ui.update { it.copy(link = res.getString("link"), chat = emptyList()) }
+            ui.update { it.copy(link = res.getString("link")) }
+            record(Kind.INFO, "Link cancelado e trocado por um novo")
             notice("Link antigo cancelado. Todos foram desconectados.")
         }
     }
@@ -249,6 +343,7 @@ class Studio(private val context: Context) {
         liveJob = null
         job.cancel()
         publisher.close()
+        markEnd()
         ui.update { it.copy(live = Live.OFF, stats = null) }
         LiveService.stop(context)
         scope.launch { attempt("Os espectadores podem demorar a ver a pausa") { api.post("pause") } }
@@ -266,7 +361,7 @@ class Studio(private val context: Context) {
             val round = restart.value
             try {
                 val audio = granted(Manifest.permission.RECORD_AUDIO)
-                publisher.selectMicrophone(prefs.cameraAudio)
+                chooseMicrophone()
                 val (offer, tracks) = publisher.createOffer(iceServers, audio)
                 val (session, answer) = api.publish(offer, tracks)
                 publisher.acceptAnswer(answer, prefs.lines)
@@ -274,6 +369,7 @@ class Studio(private val context: Context) {
                 api.post("live", JSONObject().put("sessionId", session))
                 Journal.add("No ar")
                 wait = 1000
+                markStart()
                 ui.update { it.copy(live = Live.ON) }
                 watchLive(round)
                 Journal.add("Refazendo a conexão de vídeo")
@@ -309,6 +405,10 @@ class Studio(private val context: Context) {
         }
     }
 
+    private companion object {
+        const val MAX_ENTRIES = 2000
+    }
+
     // ---------- Diagnóstico ----------
 
     fun report(): String = buildString {
@@ -319,7 +419,7 @@ class Studio(private val context: Context) {
         val policy = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
         appendLine("Permissões: câmera ${yes(granted(Manifest.permission.CAMERA))}, microfone ${yes(granted(Manifest.permission.RECORD_AUDIO))}")
         appendLine("Câmera desativada por política: ${runCatching { yes(policy.getCameraDisabled(null)) }.getOrDefault("?")}")
-        appendLine("Câmera: ${s.camera}")
+        appendLine("Câmera (${if (s.phone) "celular" else "USB"}): ${s.camera}")
         appendLine("Transmissão: ${s.live} ${s.stats ?: ""}")
         appendLine("Servidor: ${if (s.online) "conectado" else s.serverError ?: "desconectado"}")
         appendLine("Áudio USB: ${publisher.usbMicrophone()?.productName ?: "não encontrado"}")

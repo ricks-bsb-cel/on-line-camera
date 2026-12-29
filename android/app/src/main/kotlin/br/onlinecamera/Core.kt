@@ -64,6 +64,14 @@ class Prefs(context: Context) {
         get() = p.getBoolean("cameraAudio", false)
         set(v) = p.edit().putBoolean("cameraAudio", v).apply()
 
+    /** Transmite com a câmera do celular em vez da câmera USB. */
+    var phoneCamera: Boolean
+        get() = p.getBoolean("phoneCamera", false)
+        set(v) = p.edit().putBoolean("phoneCamera", v).apply()
+    var frontCamera: Boolean
+        get() = p.getBoolean("frontCamera", false)
+        set(v) = p.edit().putBoolean("frontCamera", v).apply()
+
     val configured get() = server.isNotEmpty() && key.isNotEmpty()
 
     companion object {

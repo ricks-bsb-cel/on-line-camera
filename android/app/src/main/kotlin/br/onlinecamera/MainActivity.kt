@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,14 +49,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.webrtc.RendererCommon
+import kotlinx.coroutines.launch
 import org.webrtc.SurfaceViewRenderer
+import java.time.LocalDate
 
-private val Bg = Color(0xFF10141A)
-private val Panel = Color(0xFF181E26)
-private val Ink = Color(0xFFEEF1F4)
-private val Muted = Color(0xFFA3AFBC)
-private val LiveRed = Color(0xFFFF5A3C)
-private val Action = Color(0xFFF2C14E)
+internal val Bg = Color(0xFF10141A)
+internal val Panel = Color(0xFF181E26)
+internal val Ink = Color(0xFFEEF1F4)
+internal val Muted = Color(0xFFA3AFBC)
+internal val LiveRed = Color(0xFFFF5A3C)
+internal val Action = Color(0xFFF2C14E)
 private val OnAction = Color(0xFF1C1605)
 
 class MainActivity : ComponentActivity() {
@@ -64,7 +67,7 @@ class MainActivity : ComponentActivity() {
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         if (r[Manifest.permission.CAMERA] == true) studio.onCameraPermission()
         else if (r.containsKey(Manifest.permission.CAMERA)) {
-            studio.notice("Sem a permissão de câmera, o Android não deixa usar câmeras USB. Libere em Configurações > Apps.")
+            studio.notice("Sem a permissão de câmera, o Android não deixa usar nenhuma câmera. Libere em Configurações > Apps.")
         }
     }
 
@@ -100,6 +103,16 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) studio.stopIfIdle()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        studio.visible(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        studio.visible(false)
     }
 
     private fun share(text: String, title: String) {
@@ -138,16 +151,21 @@ class MainActivity : ComponentActivity() {
         var people by rememberSaveable { mutableStateOf(false) }
         val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         val controls: @Composable () -> Unit = { Controls(s, { people = true }, openSettings) }
-        if (landscape) {
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        BackHandler(expanded) { expanded = false }
+        if (expanded) {
+            Chat(s.chat, true, { expanded = it }, studio::say, Modifier.fillMaxSize())
+        } else if (landscape) {
             Row(Modifier.fillMaxSize()) {
                 Preview(s, Modifier.weight(1f).fillMaxHeight())
-                Column(Modifier.width(320.dp).fillMaxHeight()) { controls(); Chat(s, Modifier.weight(1f)) }
+                Column(Modifier.width(320.dp).fillMaxHeight()) { controls(); Chat(s.chat, false, { expanded = it }, studio::say, Modifier.weight(1f)) }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                Preview(s, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                // Com o celular em pé, a imagem dele também fica em pé e pede mais altura.
+                Preview(s, if (s.phone) Modifier.fillMaxWidth().weight(1.3f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                 controls()
-                Chat(s, Modifier.weight(1f))
+                Chat(s.chat, false, { expanded = it }, studio::say, Modifier.weight(1f))
             }
         }
         if (people) People(s) { people = false }
@@ -170,7 +188,15 @@ class MainActivity : ComponentActivity() {
                     it.release()
                 },
             )
-            if (s.camera !is CameraState.Running) CameraHelp(s.camera, Modifier.matchParentSize())
+            if (s.camera !is CameraState.Running) CameraHelp(s.camera, s.phone, Modifier.matchParentSize())
+            if (s.phone) {
+                Row(Modifier.align(Alignment.TopEnd).padding(6.dp), Arrangement.spacedBy(6.dp)) {
+                    SourceButton("Virar câmera", studio::flipCamera)
+                    SourceButton("Usar câmera USB") { studio.usePhone(false) }
+                }
+            } else if (s.camera is CameraState.Running) {
+                Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { SourceButton("Usar a do celular") { studio.usePhone(true) } }
+            }
             Row(Modifier.align(Alignment.BottomStart).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val (text, color, ink) = when (s.live) {
                     Live.OFF -> Triple("Fora do ar", Color(0xCC10141A), Ink)
@@ -179,6 +205,10 @@ class MainActivity : ComponentActivity() {
                     Live.RECOVERING -> Triple("Reconectando", Action, OnAction)
                 }
                 Tag(text, color, ink)
+                if (s.live != Live.OFF && s.hearts > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Tag("♥ ${s.hearts}", Color(0xCC10141A), Color(0xFFFFA48C))
+                }
                 s.stats?.let {
                     Spacer(Modifier.width(8.dp))
                     Tag("${it.width}x${it.height}, ${it.fps} fps, ${"%.1f".format(it.kbps / 1000f)} Mbps", Color(0xCC10141A), Ink)
@@ -188,14 +218,21 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun SourceButton(text: String, click: () -> Unit) = FilledTonalButton(
+        onClick = click, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(Color(0xCC10141A), Ink),
+    ) { Text(text, fontSize = 13.sp) }
+
+    @Composable
     private fun Tag(text: String, color: Color, ink: Color) = Text(
         text, color = ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.background(color, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
     )
 
     @Composable
-    private fun CameraHelp(c: CameraState, modifier: Modifier) {
+    private fun CameraHelp(c: CameraState, phone: Boolean, modifier: Modifier) {
         val (title, text) = when (c) {
+            CameraState.None if phone -> "Câmera do celular" to "Permita o uso da câmera para ver a imagem."
             CameraState.None -> "Conecte a câmera" to "Ligue a Osmo Pocket no celular pelo cabo USB-C e escolha Webcam na tela dela."
             CameraState.NeedsPermission -> "Permita o uso da câmera" to "O Android vai perguntar se este app pode acessá-la."
             is CameraState.Opening -> "Abrindo a câmera" to c.detail
@@ -208,7 +245,10 @@ class MainActivity : ComponentActivity() {
         ) {
             Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(text, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
-            if (c is CameraState.Failed || c == CameraState.NeedsPermission) {
+            if (!phone && c !is CameraState.Opening) {
+                TextButton(onClick = { askPermissions(); studio.usePhone(true) }) { Text("Usar a câmera do celular") }
+            }
+            if (c is CameraState.Failed || c == CameraState.NeedsPermission || phone && c == CameraState.None) {
                 Row {
                     TextButton(onClick = { askPermissions(); studio.retryCamera() }) { Text("Tentar de novo") }
                     if (c is CameraState.Failed) TextButton(onClick = { share(studio.report(), "Enviar relatório") }) { Text("Enviar relatório") }
@@ -258,40 +298,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Chat(s: UiState, modifier: Modifier) {
-        val list = rememberLazyListState()
-        LaunchedEffect(s.chat.lastOrNull()?.id) { if (s.chat.isNotEmpty()) list.animateScrollToItem(s.chat.lastIndex) }
-        var text by rememberSaveable { mutableStateOf("") }
-        val send = { if (studio.say(text)) text = "" }
-        Column(modifier.fillMaxWidth().background(Panel)) {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (s.chat.isEmpty()) item { Text("As mensagens aparecem aqui.", color = Muted) }
-                items(s.chat, key = { it.id }) { m ->
-                    Text(buildAnnotatedString {
-                        withStyle(SpanStyle(if (m.owner) Action else Ink, fontWeight = FontWeight.SemiBold)) { append(if (m.owner) "Você" else m.name) }
-                        append("  ${m.text}")
-                    })
-                }
-            }
-            Row(Modifier.padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                OutlinedTextField(
-                    text, { text = it.take(500) }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Mensagem") },
-                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { send() }),
-                )
-                Button(onClick = send, enabled = text.isNotBlank(), shape = RoundedCornerShape(8.dp)) { Text("Enviar") }
-            }
-        }
-    }
-
-    @Composable
     private fun People(s: UiState, close: () -> Unit) {
         var confirm by remember { mutableStateOf(false) }
         if (confirm) {
             AlertDialog(
                 onDismissRequest = { confirm = false },
                 title = { Text("Revogar o link?") },
-                text = { Text("Todos serão desconectados na hora e o link atual deixa de funcionar. Um link novo será criado para você enviar a quem quiser.") },
+                text = { Text("Todos serão desconectados na hora e o link atual deixa de funcionar. Um link novo será criado para você enviar a quem quiser. Quem recebia avisos precisa abrir o link novo para voltar a receber.") },
                 confirmButton = { TextButton(onClick = { studio.revoke(); confirm = false; close() }) { Text("Revogar") } },
                 dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
             )
@@ -312,6 +325,12 @@ class MainActivity : ComponentActivity() {
                     }
                     if (s.viewers.isNotEmpty()) {
                         Text("Quem for removido ainda pode voltar pelo link. Para impedir, revogue o link.", color = Muted, fontSize = 13.sp)
+                    }
+                    if (s.alerts > 0) {
+                        Text(
+                            if (s.alerts == 1) "1 aparelho recebe aviso quando você começa." else "${s.alerts} aparelhos recebem aviso quando você começa.",
+                            Modifier.padding(top = 10.dp), color = Muted, fontSize = 13.sp,
+                        )
                     }
                     s.link?.let { link ->
                         Text(link, Modifier.padding(top = 14.dp), fontSize = 13.sp)
@@ -380,6 +399,18 @@ class MainActivity : ComponentActivity() {
                 Choice("Automática", mode == null) { mode = null }
                 s.modes.forEach { m -> Choice(m.label, mode == m.id) { mode = m.id } }
                 if (s.modes.isEmpty()) Text("Conecte a câmera para ver os modos dela.", color = Muted, fontSize = 13.sp)
+
+                Heading("Conversa e histórico")
+                Text("Ficam guardados só neste celular, inclusive depois de fechar o app.", color = Muted, fontSize = 13.sp)
+                var confirm by remember { mutableStateOf(false) }
+                FilledTonalButton(onClick = { confirm = true }, enabled = s.chat.isNotEmpty(), shape = RoundedCornerShape(8.dp)) { Text("Apagar histórico") }
+                if (confirm) AlertDialog(
+                    onDismissRequest = { confirm = false },
+                    title = { Text("Apagar o histórico?") },
+                    text = { Text("As mensagens e os registros de transmissão somem deste celular. Não dá para desfazer.") },
+                    confirmButton = { TextButton(onClick = { studio.clearHistory(); confirm = false }) { Text("Apagar") } },
+                    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
+                )
 
                 Heading("Diagnóstico")
                 Text("Lista os formatos da câmera e os últimos erros. Não inclui a chave nem o link.", color = Muted, fontSize = 13.sp)

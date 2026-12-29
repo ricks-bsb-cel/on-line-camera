@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { json, type Env } from "./index";
+import { newVapidKeys, pushAll, validEndpoint, type VapidKeys } from "./push";
 import { Sfu, SfuError, type Sdp } from "./sfu";
 
 interface Broadcast {
@@ -22,6 +23,11 @@ export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } 
 const OWNER_GRACE_MS = 30_000;
 const MAX_CHAT = 500;
 const CHAT_INTERVAL_MS = 400;
+const HEART_INTERVAL_MS = 150;
+/** O plano gratuito do Workers permite 50 chamadas externas por vez. */
+const MAX_PUSH = 40;
+/** Pausar e voltar logo em seguida não gera outro aviso. */
+const PUSH_QUIET_MS = 3 * 60_000;
 
 function randomToken(bytes = 16): string {
   const raw = crypto.getRandomValues(new Uint8Array(bytes));
@@ -58,6 +64,21 @@ export class Room extends DurableObject<Env> {
     return token;
   }
 
+  private async vapid(): Promise<VapidKeys> {
+    const saved = await this.ctx.storage.get<VapidKeys>("vapid");
+    if (saved) return saved;
+    const made = await newVapidKeys();
+    return this.ctx.storage.transaction(async (tx) => {
+      const other = await tx.get<VapidKeys>("vapid");
+      if (!other) await tx.put("vapid", made);
+      return other ?? made;
+    });
+  }
+
+  private async pushList(): Promise<string[]> {
+    return (await this.ctx.storage.get<string[]>("push")) ?? [];
+  }
+
   private live() {
     return this.ctx.storage.get<Broadcast>("live");
   }
@@ -81,9 +102,10 @@ export class Room extends DurableObject<Env> {
     for (const { ws } of this.sockets(role)) this.send(ws, msg);
   }
 
-  private presence() {
+  private async presence() {
+    const alerts = (await this.pushList()).length;
     const viewers = this.sockets("viewer").map(({ conn }) => ({ id: conn.id, name: conn.name }));
-    this.broadcast("owner", { type: "presence", viewers });
+    this.broadcast("owner", { type: "presence", viewers, alerts });
     this.broadcast("viewer", { type: "count", count: viewers.length });
   }
 
@@ -157,6 +179,7 @@ export class Room extends DurableObject<Env> {
     const given = url.searchParams.get("t") ?? "";
     const iceServers = await this.iceServers();
     const live = await this.live();
+    const pushKey = (await this.vapid()).publicKey;
     const token = await this.token();
     // Daqui até accept() não há await: uma revogação simultânea não escapa.
     if (!name || given !== token) return this.reject(CLOSE.INVALID, "Link inválido");
@@ -165,8 +188,8 @@ export class Room extends DurableObject<Env> {
     }
     const id = crypto.randomUUID();
     const { res, ws } = this.accept({ role: "viewer", id, name, token, lastChat: 0 });
-    this.send(ws, { type: "hello", id, live: !!live, iceServers });
-    this.presence();
+    this.send(ws, { type: "hello", id, live: !!live, iceServers, pushKey });
+    await this.presence();
     return res;
   }
 
@@ -175,10 +198,11 @@ export class Room extends DurableObject<Env> {
     const iceServers = await this.iceServers();
     const token = await this.token();
     const live = await this.live();
+    await this.ctx.storage.put("origin", url.origin);
     await this.ctx.storage.deleteAlarm();
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
     this.send(ws, { type: "hello", link: `${url.origin}/v/${token}`, live: !!live, iceServers });
-    this.presence();
+    await this.presence();
     return res;
   }
 
@@ -202,14 +226,37 @@ export class Room extends DurableObject<Env> {
   private async goLive(body: { sessionId?: string }): Promise<Response> {
     const pending = await this.ctx.storage.get<Broadcast>("pending");
     if (!pending || pending.sessionId !== body.sessionId) return json({ error: "Transmissão substituída" }, 409);
+    const fresh = !(await this.live()) && Date.now() - ((await this.ctx.storage.get<number>("endedAt")) ?? 0) > PUSH_QUIET_MS;
     await this.ctx.storage.put("live", pending);
     await this.ctx.storage.delete("pending");
     this.broadcast("viewer", { type: "live" });
     this.broadcast("owner", { type: "live", live: true });
+    if (fresh) this.ctx.waitUntil(this.notifyAll());
     return json({ ok: true });
   }
 
+  private async notifyAll() {
+    const list = await this.pushList();
+    const contact = await this.ctx.storage.get<string>("origin");
+    if (!list.length || !contact) return;
+    const gone = await pushAll(list, await this.vapid(), contact);
+    if (!gone.length) return;
+    // Relê: alguém pode ter ativado o aviso enquanto os envios aconteciam.
+    await this.ctx.storage.put("push", (await this.pushList()).filter((e) => !gone.includes(e)));
+    await this.presence();
+  }
+
+  private async setPush(ws: WebSocket, conn: Conn, endpoint: unknown, on: boolean) {
+    if (!validEndpoint(endpoint, this.env.PUSH_TEST_ORIGIN)) return;
+    const token = await this.token();
+    const list = (await this.pushList()).filter((e) => e !== endpoint);
+    if (ws.readyState !== WebSocket.OPEN || conn.token !== token) return;
+    await this.ctx.storage.put("push", on ? [...list, endpoint].slice(-MAX_PUSH) : list);
+    await this.presence();
+  }
+
   private async endBroadcast() {
+    if (await this.live()) await this.ctx.storage.put("endedAt", Date.now());
     await this.ctx.storage.delete(["live", "pending"]);
     this.broadcast("viewer", { type: "offline" });
     this.broadcast("owner", { type: "live", live: false });
@@ -218,17 +265,19 @@ export class Room extends DurableObject<Env> {
   private async revoke(url: URL): Promise<Response> {
     const token = randomToken();
     await this.ctx.storage.put("token", token);
+    // Quem tinha o link antigo também deixa de ser avisado.
+    await this.ctx.storage.delete("push");
     await Promise.all(this.sockets("viewer").map((v) => this.drop(v.ws, v.conn, CLOSE.REVOKED, "Link revogado")));
     const link = `${url.origin}/v/${token}`;
     this.broadcast("owner", { type: "link", link });
-    this.presence();
+    await this.presence();
     return json({ link });
   }
 
   private async kick(body: { id?: string }): Promise<Response> {
     const hit = this.sockets("viewer").find((v) => v.conn.id === body.id);
     if (hit) await this.drop(hit.ws, hit.conn, CLOSE.KICKED, "Removido pelo transmissor");
-    this.presence();
+    await this.presence();
     return json({ ok: !!hit });
   }
 
@@ -261,7 +310,9 @@ export class Room extends DurableObject<Env> {
     }
     const conn = ws.deserializeAttachment() as Conn;
     if (msg?.type === "chat") return this.chat(ws, conn, msg.text);
+    if (msg?.type === "heart") return this.heart(ws, conn);
     if (conn.role !== "viewer") return;
+    if (msg?.type === "push") return this.setPush(ws, conn, msg.endpoint, msg.on !== false);
     if (msg?.type === "subscribe") return this.subscribe(ws, conn, Number(msg.n) || 0);
     if (msg?.type === "answer") return this.answer(ws, conn, msg);
   }
@@ -277,6 +328,17 @@ export class Room extends DurableObject<Env> {
     conn.lastChat = now;
     ws.serializeAttachment(conn);
     const out = { type: "chat", id: crypto.randomUUID(), from: conn.id, name: conn.name, owner: conn.role === "owner", text, at: now };
+    this.broadcast("viewer", out);
+    this.broadcast("owner", out);
+  }
+
+  private hearts = new WeakMap<WebSocket, number>();
+
+  private heart(ws: WebSocket, conn: Conn) {
+    const now = Date.now();
+    if (now - (this.hearts.get(ws) ?? 0) < HEART_INTERVAL_MS) return;
+    this.hearts.set(ws, now);
+    const out = { type: "heart", from: conn.id };
     this.broadcast("viewer", out);
     this.broadcast("owner", out);
   }
@@ -325,7 +387,7 @@ export class Room extends DurableObject<Env> {
       ws.close(code === 1005 || code === 1006 ? 1000 : code);
     } catch {}
     if (conn.role === "viewer") {
-      this.presence();
+      await this.presence();
       await this.stopMedia(conn);
     } else if (!this.sockets("owner").length && (await this.live())) {
       await this.ctx.storage.setAlarm(Date.now() + OWNER_GRACE_MS);

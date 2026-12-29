@@ -1,6 +1,7 @@
 # On-line Camera
 
 Transmite ao vivo a imagem de uma câmera USB (DJI Osmo Pocket 4) ligada a um celular Android,
+ou da câmera do próprio celular,
 para quem tiver o link, direto no navegador e com pouco atraso.
 
 ```
@@ -12,7 +13,12 @@ Osmo Pocket 4 --USB-C--> app Android --WebRTC--> Cloudflare Realtime SFU --WebRT
 - `android/`: app em Kotlin. Captura UVC, codifica em H.264 e publica.
 - `server/`: Worker do Cloudflare. Página dos espectadores, chat, link e sinalização do vídeo.
 
-Nada é gravado: nem vídeo, nem chat.
+O vídeo não é gravado. O servidor não guarda o chat; o histórico de mensagens e transmissões fica só
+no celular de quem transmite e pode ser apagado nos Ajustes.
+
+Quem assiste pode pedir para ser avisado quando uma transmissão começa (Web Push). O servidor guarda só
+o endereço de notificação do navegador, apagado quando o link é revogado. No iPhone, é preciso adicionar
+a página à Tela de Início.
 
 ## Servidor
 

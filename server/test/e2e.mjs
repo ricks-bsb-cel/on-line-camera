@@ -2,6 +2,8 @@
 // Um navegador faz o papel do app Android, falando o mesmo protocolo.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { createPublicKey, verify } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as pathJoin } from "node:path";
@@ -9,7 +11,7 @@ import { chromium } from "playwright";
 import WebSocket from "ws";
 import { startFakeSfu } from "./fake-sfu.mjs";
 
-const PORT = 8799, SFU_PORT = 8798;
+const PORT = 8799, SFU_PORT = 8798, PUSH_PORT = 8797;
 const BASE = `http://localhost:${PORT}`;
 const KEY = "chave-de-teste-0123456789";
 const SHOTS = process.env.SHOTS;
@@ -28,10 +30,16 @@ async function until(what, fn, ms = 20000) {
 const step = (s) => console.log("ok -", s);
 
 const sfu = await startFakeSfu(SFU_PORT, "app-teste", "token-teste");
+// Serviço de notificação de mentira: guarda os avisos e responde 410 em /morto.
+const pushed = [];
+const pushServer = createServer((req, res) => {
+  pushed.push({ path: req.url, headers: req.headers });
+  res.writeHead(req.url === "/morto" ? 410 : 201).end();
+}).listen(PUSH_PORT);
 const state = mkdtempSync(pathJoin(tmpdir(), "olc-"));
 const vars = {
   SFU_BASE: `http://127.0.0.1:${SFU_PORT}/v1`, SFU_APP_ID: "app-teste", SFU_APP_TOKEN: "token-teste",
-  OWNER_KEY: KEY, MAX_VIEWERS: "3",
+  OWNER_KEY: KEY, MAX_VIEWERS: "3", PUSH_TEST_ORIGIN: `http://127.0.0.1:${PUSH_PORT}`,
 };
 const wrangler = spawn(
   "npx",
@@ -112,7 +120,32 @@ try {
   await until("presença", () => people().includes("Ana"));
   step("quem chega antes espera na página e aparece na lista");
 
+  // --- Avisos ---
+  const wsv = new WebSocket(`${BASE.replace("http", "ws")}/api/watch?t=${link.split("/v/")[1]}&name=Robo`);
+  let pushKey;
+  wsv.on("message", (d) => { const m = JSON.parse(d); if (m.type === "hello") pushKey = m.pushKey; });
+  await until("chave de avisos", () => pushKey);
+  const P = `http://127.0.0.1:${PUSH_PORT}`;
+  for (const endpoint of [`${P}/vivo`, `${P}/vivo`, `${P}/morto`, `${P}/desistiu`, "https://exemplo.com/x", "http://fcm.googleapis.com/x"]) wsv.send(JSON.stringify({ type: "push", endpoint }));
+  wsv.send(JSON.stringify({ type: "push", endpoint: `${P}/desistiu`, on: false }));
+  await until("inscrições", () => last("presence")?.alerts === 2);
+  wsv.close();
+  await until("robô saiu", () => !people().includes("Robo"));
+
   await publish();
+  await until("avisos enviados", () => pushed.length === 2);
+  const [, jwt, k] = pushed[0].headers.authorization.match(/^vapid t=(\S+), k=(\S+)$/);
+  assert.equal(k, pushKey);
+  const raw = Buffer.from(k, "base64url");
+  const pub = createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33).toString("base64url") } });
+  const [h, p, sig] = jwt.split(".");
+  assert.ok(verify("sha256", Buffer.from(`${h}.${p}`), { key: pub, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")));
+  const claims = JSON.parse(Buffer.from(p, "base64url"));
+  assert.equal(claims.aud, P);
+  assert.equal(claims.sub, BASE);
+  await until("inscrição morta removida", () => last("presence")?.alerts === 1);
+  step("ao começar, avisa os inscritos, com assinatura válida, e esquece quem não existe mais");
+
   await playing(ana);
   assert.equal(await ana.evaluate(() => document.querySelector("video").srcObject.getTracks().length), 2);
   step("vídeo e áudio chegam sozinhos quando a transmissão começa");
@@ -128,12 +161,32 @@ try {
   await until("chat na página", async () => (await bia.textContent("#messages")).includes("TransmissorBem-vindas!"));
   assert.equal(await bia.locator("#messages img").count(), 0);
   step("chat funciona nos dois sentidos e não aceita HTML");
+  assert.equal(await ana.evaluate(() => document.querySelector("#stage").classList.contains("fill")), false);
+  assert.equal(await bia.evaluate(() => document.querySelector("#stage").classList.contains("fill")), true);
+  for (const width of [390, 340]) {
+    await ana.setViewportSize({ width, height: 844 });
+    for (const off of [false, true]) {
+      const right = await ana.evaluate((off) => {
+        document.querySelector("#mute").classList.toggle("off", off);
+        return Math.max(...[...document.querySelectorAll(".top > *, .bar > *")].map((e) => e.getBoundingClientRect().right));
+      }, off);
+      assert.ok(right <= width, `botões cabem em ${width} px (som ${off ? "desligado" : "ligado"}): ${right}`);
+    }
+  }
+  await ana.evaluate(() => document.querySelector("#mute").classList.remove("off"));
+  await ana.setViewportSize({ width: 390, height: 844 });
+  await bia.click("#heart");
+  await until("coração no app", () => last("heart"));
+  await until("coração na outra página", () => ana.locator("#hearts svg").count());
+  step("reações chegam a todos; o vídeo preenche a tela ou aparece inteiro, conforme o formato");
+  for (const [w, t] of [["Beto", "O som está ótimo daqui"], ["Tia Lu", "Mostra o cachorro de perto"]]) { const x = await join(w); await until("entrou", () => people().includes(w)); await x.fill("#text", t); await x.press("#text", "Enter"); await until("falou", () => last("chat").text === t); await x.close(); await until("saiu", () => !people().includes(w)); }
   await shot(ana, "celular"); await shot(bia, "computador");
 
   await post("pause");
   await title(ana, "Transmissão pausada");
   await publish();
   await playing(ana); await playing(bia);
+  assert.equal(pushed.length, 2, "voltar de uma pausa curta não avisa de novo");
   step("pausar e retomar mantém o mesmo link");
 
   // Queda e troca de rede: o app republica sem pausar.
@@ -164,11 +217,15 @@ try {
   await until("fluxos cortados", () => [...sfu.stats.sessions.values()].every((s) => !s.subs.size));
   assert.ok(sfu.stats.forced >= forced + 3);
   assert.deepEqual(people(), []);
+  assert.equal(last("presence").alerts, 0, "o link antigo leva junto os avisos");
   step("revogar derruba todos na hora e corta o vídeo no servidor");
 
   await gate(await join("Ana"), "Este link não vale mais");
-  const nova = await join("Nova", link2);
+  const nova = await join("Nova", link2, { viewport: { width: 844, height: 390 }, deviceScaleFactor: 2 });
   await playing(nova);
+  assert.equal((await fetch(`${link2}/app.webmanifest`).then((r) => r.json())).start_url, new URL(link2).pathname);
+  await nova.fill("#text", "Cheguei agora, o que perdi?"); await nova.press("#text", "Enter");
+  await sleep(1500); await shot(nova, "deitado");
   step("link antigo morto; link novo funciona sem reiniciar a transmissão");
 
   owner.terminate();
@@ -182,6 +239,7 @@ try {
   await browser?.close();
   try { process.kill(-wrangler.pid, "SIGTERM"); } catch {}
   sfu.close();
+  pushServer.close();
   await sleep(500);
   rmSync(state, { recursive: true, force: true });
 }
