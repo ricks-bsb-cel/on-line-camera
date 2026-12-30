@@ -86,6 +86,14 @@ class Prefs(context: Context) {
         get() = p.getBoolean("remote", false)
         set(v) = p.edit().putBoolean("remote", v).apply()
 
+    /** Fecha a câmera quando ninguém assiste. A USB começa desligada: ela pode não voltar sozinha. */
+    var restPhone: Boolean
+        get() = p.getBoolean("restPhone", true)
+        set(v) = p.edit().putBoolean("restPhone", v).apply()
+    var restUsb: Boolean
+        get() = p.getBoolean("restUsb", false)
+        set(v) = p.edit().putBoolean("restUsb", v).apply()
+
     /** O que o servidor já conhece deste celular; se algo mudar, o app se cadastra de novo. */
     val identity get() = "$server|$key|$name"
     var registered: String

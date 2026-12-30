@@ -138,7 +138,8 @@ try {
     const b = await page.evaluate(() => document.querySelector("video").getVideoPlaybackQuality().totalVideoFrames);
     return b > a && (await page.isHidden("#cover"));
   });
-  const title = (page, t) => until(`tela "${t}"`, async () => (await page.textContent("#cover-title")) === t && page.isVisible("#cover"));
+  const title = (page, t) => until(`tela "${t}"`, async () => (await page.textContent("#cover-title")) === t && page.isVisible("#cover"))
+    .catch(async (e) => { throw new Error(`${e.message}; a página mostra: ${(await page.innerText("body")).replace(/\s+/g, " ").slice(0, 200)}`); });
   const gate = (page, t) => until(`aviso "${t}"`, async () => (await page.isVisible("#gate")) && (await page.textContent("#gate-title")) === t);
 
   const ana = await join("Ana", link, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -310,6 +311,35 @@ try {
   await playing(tv);
   await until("administrador visível para quem transmite", () => people().includes("Administrador"));
   await tv.close();
+  // --- Hibernação ---
+  await until("ninguém assistindo", () => people().length === 0);
+  const warned = pushed.length;
+  const sleep9 = () => fetch(`${BASE}/api/owner/sleep`, { method: "POST", headers: AUTH }).then((r) => r.status);
+  assert.equal(await sleep9(), 200);
+  await until("lua no cartão", async () => {
+    await admin.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    return row("Sala").getByRole("img", { name: "Pronta, liga quando alguém entrar" }).count();
+  });
+  assert.equal(await row("Sala").getByLabel("Ligar a câmera e assistir Sala").count(), 1);
+  assert.equal(await row("Sala").getByLabel("Parar a transmissão de Sala").count(), 1);
+  if (SHOTS) {
+    await admin.setViewportSize({ width: 390, height: 780 }); await admin.screenshot({ path: pathJoin(SHOTS, "admin-hiberna.png") });
+    await admin.setViewportSize({ width: 1180, height: 760 });
+  }
+  const zeca = await join("Zeca", link2);
+  await title(zeca, "Abrindo a câmera");
+  await until("o celular fica sabendo que alguém entrou", () => people().includes("Zeca"));
+  assert.equal(await sleep9(), 409, "não hiberna com alguém na sala");
+  await publish();
+  await playing(zeca);
+  assert.equal(pushed.length, warned, "acordar não manda aviso de início");
+  await zeca.close(); await until("Zeca saiu", () => !people().includes("Zeca"));
+  assert.equal(await sleep9(), 200);
+  await post("pause");
+  const tarde = await join("Tarde", link2);
+  await title(tarde, "Aguardando a transmissão");
+  await publish(); await playing(tarde); await tarde.close();
+  step("hibernar sem ninguém, acordar quando alguém entra e pausar enquanto hiberna");
   assert.equal(await row("Quintal da Lu").getByText("Ligar").count(), 0, "sem autorização do dono, não há botão");
   owner2.send(JSON.stringify({ type: "remote", start: true }));
   await says("Quintal da Lu", "Em espera");

@@ -32,7 +32,7 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 | `SFU_APP_TOKEN` | "App Secret" do mesmo app |
 | `OWNER_KEY` | Opcional: chave do primeiro celular, de antes do cadastro automático; mantém o link antigo dele |
 | `DOWNLOAD_PASSWORD` | Senha do download do app na página inicial (mínimo de 8 caracteres). Sem ela, o download fica fechado |
-| `ADMIN_PASSWORD` | Senha da página `/admin`, que lista, desativa e exclui câmeras (mínimo de 8 caracteres) |
+| `ADMIN_PASSWORD` | Senha da página `/admin`, que lista, bloqueia e exclui câmeras (mínimo de 8 caracteres) |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
 
 Cada celular se cadastra sozinho na primeira abertura do app e ganha link, conversa e espectadores próprios.
@@ -68,7 +68,10 @@ cd server && RELEASE_TOKEN=... node publish-app.mjs https://servidor 0.6 app-rel
 
 ## Administração
 
-`/admin` lista todas as câmeras e permite assistir, desativar, excluir e pausar novos cadastros. O administrador
+Depois de 1 minuto sem ninguém assistindo, o app fecha a câmera e para de enviar vídeo; quando alguém entra, ela
+reabre sozinha. Vale por padrão para a câmera do celular e é opcional para a USB (Ajustes).
+
+`/admin` lista todas as câmeras e permite assistir, bloquear, excluir e pausar novos cadastros. O administrador
 aparece na lista de pessoas de quem transmite. Ligar a transmissão a distância exige o app 0.7 e a autorização do
 dono do celular, em Ajustes > Controle de longe; o app avisa sempre que isso acontece.
 

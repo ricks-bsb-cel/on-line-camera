@@ -125,6 +125,7 @@ export class Room extends DurableObject<Env> {
       name: (await this.ctx.storage.get<string>("name")) ?? "",
       online: this.sockets("owner").length > 0,
       live: !!(await this.live()),
+      sleeping: await this.sleeping(),
       viewers: this.sockets("viewer").length,
       blocked: await this.isBlocked(),
       token: await this.ctx.storage.get<string>("token"),
@@ -191,6 +192,11 @@ export class Room extends DurableObject<Env> {
     // Corta também a entrada do vídeo do celular, que pode continuar enviando.
     const mids = live?.tracks.flatMap((t) => (t.mid != null ? [t.mid] : [])) ?? [];
     if (live && mids.length) await this.stopMedia({ sfu: { sessionId: live.sessionId, mids } });
+  }
+
+  /** Iniciada, mas com a câmera do celular fechada até alguém entrar. */
+  private async sleeping(): Promise<boolean> {
+    return !!(await this.ctx.storage.get("sleeping"));
   }
 
   private live() {
@@ -262,6 +268,8 @@ export class Room extends DurableObject<Env> {
           return await this.publish(await req.json());
         case "POST /api/owner/live":
           return await this.goLive(await req.json());
+        case "POST /api/owner/sleep":
+          return await this.sleep();
         case "POST /api/owner/pause":
           await this.endBroadcast();
           return json({ ok: true });
@@ -304,6 +312,7 @@ export class Room extends DurableObject<Env> {
     const camera = (await this.ctx.storage.get<string>("name")) ?? "";
     const iceServers = await this.iceServers();
     const live = await this.live();
+    const sleeping = await this.sleeping();
     const pushKey = (await this.vapid()).publicKey;
     const token = await this.token();
     // Daqui até accept() não há await: uma revogação simultânea não escapa.
@@ -313,7 +322,7 @@ export class Room extends DurableObject<Env> {
     }
     const id = crypto.randomUUID();
     const { res, ws } = this.accept({ role: "viewer", id, name, token, lastChat: 0 });
-    this.send(ws, { type: "hello", id, live: !!live, iceServers, pushKey, camera });
+    this.send(ws, { type: "hello", id, live: !!live, sleeping, iceServers, pushKey, camera });
     await this.presence();
     return res;
   }
@@ -323,12 +332,13 @@ export class Room extends DurableObject<Env> {
     const iceServers = await this.iceServers();
     const token = await this.token();
     const live = await this.live();
+    const sleeping = await this.sleeping();
     await this.ctx.storage.put("origin", url.origin);
     await this.ctx.storage.deleteAlarm();
     // Conferido de novo: o bloqueio pode ter chegado durante as consultas acima.
     if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
-    this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, iceServers });
+    this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, sleeping, iceServers });
     await this.presence();
     return res;
   }
@@ -353,12 +363,23 @@ export class Room extends DurableObject<Env> {
   private async goLive(body: { sessionId?: string }): Promise<Response> {
     const pending = await this.ctx.storage.get<Broadcast>("pending");
     if (!pending || pending.sessionId !== body.sessionId) return json({ error: "Transmissão substituída" }, 409);
-    const fresh = !(await this.live()) && Date.now() - ((await this.ctx.storage.get<number>("endedAt")) ?? 0) > PUSH_QUIET_MS;
+    // Acordar não é começar: quem pediu aviso já foi avisado no início.
+    const fresh = !(await this.live()) && !(await this.sleeping()) && Date.now() - ((await this.ctx.storage.get<number>("endedAt")) ?? 0) > PUSH_QUIET_MS;
     await this.ctx.storage.put("live", pending);
-    await this.ctx.storage.delete("pending");
+    await this.ctx.storage.delete(["pending", "sleeping"]);
     this.broadcast("viewer", { type: "live" });
     this.broadcast("owner", { type: "live", live: true });
     if (fresh) this.ctx.waitUntil(this.notifyAll());
+    return json({ ok: true });
+  }
+
+  private async sleep(): Promise<Response> {
+    if (this.sockets("viewer").length) return json({ error: "Há alguém assistindo" }, 409);
+    await this.ctx.storage.delete(["live", "pending"]);
+    await this.ctx.storage.put("sleeping", true);
+    // Quem entrou durante a gravação recebeu o estado antigo.
+    this.broadcast("viewer", { type: "offline", sleeping: true });
+    this.broadcast("owner", { type: "live", live: false });
     return json({ ok: true });
   }
 
@@ -383,8 +404,8 @@ export class Room extends DurableObject<Env> {
   }
 
   private async endBroadcast() {
-    if (await this.live()) await this.ctx.storage.put("endedAt", Date.now());
-    await this.ctx.storage.delete(["live", "pending"]);
+    if ((await this.live()) || (await this.sleeping())) await this.ctx.storage.put("endedAt", Date.now());
+    await this.ctx.storage.delete(["live", "pending", "sleeping"]);
     this.broadcast("viewer", { type: "offline" });
     this.broadcast("owner", { type: "live", live: false });
   }
@@ -528,7 +549,7 @@ export class Room extends DurableObject<Env> {
     if (conn.role === "viewer") {
       await this.presence();
       await this.stopMedia(conn);
-    } else if (!this.sockets("owner").length && (await this.live())) {
+    } else if (!this.sockets("owner").length && ((await this.live()) || (await this.sleeping()))) {
       await this.ctx.storage.setAlarm(Date.now() + OWNER_GRACE_MS);
     }
   }

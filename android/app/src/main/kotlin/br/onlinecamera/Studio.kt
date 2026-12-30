@@ -28,7 +28,8 @@ import java.util.UUID
 
 data class Viewer(val id: String, val name: String)
 
-enum class Live { OFF, STARTING, ON, RECOVERING }
+/** SLEEPING: iniciada, mas com a câmera fechada até alguém entrar. */
+enum class Live { OFF, STARTING, ON, RECOVERING, SLEEPING }
 
 data class UiState(
     val configured: Boolean = false,
@@ -45,10 +46,14 @@ data class UiState(
     val alerts: Int = 0,
     val hearts: Int = 0,
     val remote: Boolean = false,
+    val restPhone: Boolean = true,
+    val restUsb: Boolean = false,
     val chat: List<Entry> = emptyList(),
     val stats: LiveStats? = null,
     val notice: String? = null,
-)
+) {
+    val mayRest get() = if (phone) restPhone else restUsb
+}
 
 /** Coordena câmera, envio e servidor. Existe uma vez só e sobrevive à tela. Roda na thread principal. */
 class Studio(private val context: Context) {
@@ -74,7 +79,7 @@ class Studio(private val context: Context) {
         )
     }
 
-    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera, muted = prefs.muted, remote = prefs.remote))
+    private val ui = MutableStateFlow(UiState(configured = prefs.configured, phone = prefs.phoneCamera, muted = prefs.muted, remote = prefs.remote, restPhone = prefs.restPhone, restUsb = prefs.restUsb))
     val state = ui.asStateFlow()
 
     // Fila única: grava na ordem dos acontecimentos, sem travar a tela.
@@ -159,7 +164,7 @@ class Studio(private val context: Context) {
     }
 
     private fun startCamera() {
-        if (!started || !granted(Manifest.permission.CAMERA)) return
+        if (!started || !granted(Manifest.permission.CAMERA) || ui.value.live == Live.SLEEPING) return
         if (prefs.phoneCamera) phone.start() else camera.start()
     }
 
@@ -241,6 +246,11 @@ class Studio(private val context: Context) {
         }
     }
 
+    fun setRest(phone: Boolean, yes: Boolean) {
+        if (phone) prefs.restPhone = yes else prefs.restUsb = yes
+        ui.update { if (phone) it.copy(restPhone = yes) else it.copy(restUsb = yes) }
+    }
+
     private fun onCommand(on: Boolean) {
         remoteStart?.cancel()
         if (!on) {
@@ -257,7 +267,7 @@ class Studio(private val context: Context) {
                 return@launch restCamera()
             }
             record(Kind.INFO, "O administrador ligou a transmissão")
-            LiveService.warnRemote(context)
+            LiveService.warnLive(context, "O administrador ligou a transmissão.")
             goLive()
         }
     }
@@ -412,7 +422,10 @@ class Studio(private val context: Context) {
                 tellRemote()
                 tellBattery()
                 // O app foi fechado no meio de uma transmissão: encerra a que ficou pendurada.
-                if (m.optBoolean("live") && ui.value.live == Live.OFF) scope.launch { runCatching { api.post("pause") } }
+                val known = m.optBoolean("live") || m.optBoolean("sleeping")
+                // Ficou sem rede enquanto hibernava e o servidor deu a transmissão por encerrada.
+                if (ui.value.live == Live.SLEEPING && !known) scope.launch { runCatching { api.post("sleep") } }
+                if (known && ui.value.live == Live.OFF) scope.launch { runCatching { api.post("pause") } }
             }
             "link" -> ui.update { it.copy(link = m.getString("link")) }
             "presence" -> {
@@ -481,9 +494,12 @@ class Studio(private val context: Context) {
         job.cancel()
         publisher.close()
         markEnd()
+        val slept = ui.value.live == Live.SLEEPING
         ui.update { it.copy(live = Live.OFF, stats = null) }
+        LiveService.clearWarning(context)
         refreshService()
         restCamera()
+        if (slept && (onScreen || !prefs.phoneCamera)) startCamera()
         scope.launch { attempt("Os espectadores podem demorar a ver a pausa") { api.post("pause") } }
     }
 
@@ -511,7 +527,10 @@ class Studio(private val context: Context) {
                 wait = 1000
                 markStart()
                 ui.update { it.copy(live = Live.ON) }
-                watchLive(round)
+                if (watchLive(round)) {
+                    rest()
+                    continue
+                }
                 Journal.add("Refazendo a conexão de vídeo")
             } catch (e: CancellationException) {
                 // withTimeout também lança CancellationException; só a nossa parada encerra o laço.
@@ -531,22 +550,62 @@ class Studio(private val context: Context) {
         }
     }
 
-    /** Retorna quando a conexão se perde ou alguém pede para refazê-la. */
-    private suspend fun watchLive(round: Int) {
+    /** Retorna quando a conexão se perde ou alguém pede para refazê-la (falso), ou quando é hora de hibernar (verdadeiro). */
+    private suspend fun watchLive(round: Int): Boolean {
         var bad = 0
+        var alone = 0
         while (restart.value == round) {
             delay(1000)
             when (publisher.state.value) {
                 PeerConnectionState.CONNECTED -> bad = 0
-                PeerConnectionState.FAILED, PeerConnectionState.CLOSED -> return
-                else -> if (++bad >= 6) return
+                PeerConnectionState.FAILED, PeerConnectionState.CLOSED -> return false
+                else -> if (++bad >= 6) return false
+            }
+            // Sem conexão com o servidor não dá para saber se há alguém.
+            alone = if (ui.value.run { online && mayRest && viewers.isEmpty() }) alone + 1 else 0
+            if (alone >= REST_AFTER_S) {
+                // O servidor recusa se alguém entrou neste instante.
+                if (runCatching { api.post("sleep") }.onFailure { if (it is CancellationException) throw it }.isSuccess) return true
+                alone = 0
             }
             publisher.stats()?.let { s -> ui.update { it.copy(stats = s) } }
+        }
+        return false
+    }
+
+    /** Fecha a câmera e o envio até alguém entrar; retorna com a câmera aberta. */
+    private suspend fun rest() {
+        var told = false
+        while (true) {
+            Journal.add("Câmera fechada: ninguém assistindo")
+            publisher.close()
+            ui.update { it.copy(live = Live.SLEEPING, stats = null) }
+            if (prefs.phoneCamera) phone.stop() else camera.stop()
+            onCamera(CameraState.None)
+            cameraLostAt = 0
+            LiveService.clearWarning(context)
+            LiveService.start(context)
+
+            ui.first { it.viewers.isNotEmpty() || !it.mayRest }
+            Journal.add("Acordando")
+            ui.update { it.copy(live = Live.STARTING) }
+            LiveService.start(context)
+            startCamera()
+            val done = withTimeoutOrNull(30_000) { ui.first { it.camera is CameraState.Running } }
+                ?: run {
+                    if (!told) record(Kind.INFO, "Alguém entrou, mas a câmera não abriu")
+                    told = true
+                    ui.first { it.camera is CameraState.Running || (it.viewers.isEmpty() && it.mayRest) }
+                }
+            if (done.camera !is CameraState.Running) continue
+            if (!onScreen) LiveService.warnLive(context, "Alguém entrou para assistir.")
+            return
         }
     }
 
     private companion object {
         const val MAX_ENTRIES = 2000
+        const val REST_AFTER_S = 60
     }
 
     // ---------- Diagnóstico ----------

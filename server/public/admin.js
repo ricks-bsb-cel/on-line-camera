@@ -31,6 +31,7 @@ const icon = {
   stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.500" fill="currentColor" stroke="none"/></svg>',
   power: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v8M7 7a7 7 0 1 0 10 0"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></g></svg>',
+  moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.500 14.200A8.500 8.500 0 0 1 9.800 3.500 8.500 8.500 0 1 0 20.500 14.200z" fill="currentColor" stroke="none"/></svg>',
   eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7.500 7.500 12 3l4.500 4.500M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
   bolt: '<svg viewBox="0 0 10 14" aria-hidden="true"><path d="M6 0 0 8h4l-1 6 7-8H6z"/></svg>',
@@ -59,6 +60,7 @@ const nameOf = (c) => c.name || (c.main ? "Celular original" : "Sem nome");
 function state(c) {
   if (c.blocked) return "Bloqueada";
   if (c.live) return "Ao vivo";
+  if (c.sleeping && c.online) return "Pronta, liga quando alguém entrar";
   const waiting = c.viewers ? `, ${people(c.viewers)} esperando` : "";
   if (!c.online) return `Desligada${waiting}`;
   return `${c.remote?.start ? "Em espera" : "App aberto"}${waiting}`;
@@ -98,7 +100,18 @@ function paint(c) {
   t.camera = c;
   t.li.className = `tile ${c.live ? "live" : c.blocked || !c.online ? "quiet" : ""}`;
   t.name.textContent = nameOf(c);
-  t.tag.textContent = state(c).split(",")[0];
+  const resting = c.sleeping && c.online && !c.live && !c.blocked;
+  t.tag.classList.toggle("moon", resting);
+  t.tag.title = resting ? state(c) : "";
+  if (resting) {
+    t.tag.innerHTML = icon.moon;
+    t.tag.setAttribute("role", "img");
+    t.tag.setAttribute("aria-label", state(c));
+  } else {
+    t.tag.textContent = state(c).split(",")[0];
+    t.tag.removeAttribute("role");
+    t.tag.removeAttribute("aria-label");
+  }
   if (c.live || (c.viewers && !c.blocked)) {
     const n = el("span");
     n.innerHTML = icon.eye;
@@ -125,17 +138,20 @@ function paint(c) {
     if (charging) t.battery.insertAdjacentHTML("beforeend", icon.bolt);
     t.battery.title = `Bateria em ${level}%${charging ? ", na tomada" : ""}`;
   }
-  const tools = [], name = nameOf(c);
-  if (c.live && c.link) {
+  const tools = [], name = nameOf(c), asleep = c.sleeping && c.online && !c.live;
+  if ((c.live || asleep) && c.link) {
     const see = el("a", "watch");
     see.innerHTML = icon.play;
-    see.append("Assistir");
+    // Entrar para assistir acorda a câmera. No cartão pequeno só cabe o ícone.
+    if (asleep) see.title = "Assistir (liga a câmera)";
+    if (asleep) see.setAttribute("aria-label", `Ligar a câmera e assistir ${name}`);
+    else see.append("Assistir");
     see.href = `${c.link}#admin`;
     see.target = "_blank";
     see.rel = "noopener";
     tools.push(see);
   }
-  if (c.remote && c.live) tools.push(button("", icon.stop, "", `Parar a transmissão de ${name}`, () => power(c, false)));
+  if (c.remote && (c.live || asleep)) tools.push(button("", icon.stop, "", `Parar a transmissão de ${name}`, () => power(c, false)));
   else if (c.remote?.start) tools.push(button("", icon.power, busyWith ? "Ligando" : "Ligar", "", () => power(c, true)));
   if (busyWith) tools.at(-1)?.setAttribute("disabled", "");
   if (c.blocked) tools.push(button("", "", "Desbloquear", "", () => act("block", { id: c.id, on: false })));
@@ -158,7 +174,7 @@ function place(list, cameras) {
 
 function draw({ cameras, paused, used, max }) {
   for (const c of cameras) c.thumb = !!(c.live && c.remote?.thumb);
-  const rank = (c) => (c.blocked ? 3 : !c.online ? 2 : c.remote?.start ? 0 : 1);
+  const rank = (c) => (c.sleeping && c.online ? -1 : c.blocked ? 3 : !c.online ? 2 : c.remote?.start ? 0 : 1);
   const live = cameras.filter((c) => c.live).sort((a, b) => b.main - a.main || a.at - b.at);
   const rest = cameras.filter((c) => !c.live).sort((a, b) => rank(a) - rank(b) || a.at - b.at);
   const ids = new Set(cameras.map((c) => c.id));

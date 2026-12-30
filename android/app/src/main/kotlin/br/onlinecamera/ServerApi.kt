@@ -21,7 +21,8 @@ class ServerApi(private val prefs: Prefs) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
-        .pingInterval(10, TimeUnit.SECONDS)
+        // Cada verificação acorda o rádio do celular; mais frequente que isso gasta bateria na espera.
+        .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     private fun request(path: String) = Request.Builder()

@@ -30,6 +30,7 @@ function cover(title, text = "") {
   $("badge").hidden = !!title;
 }
 
+const waking = () => cover("Abrindo a câmera", "Ela estava descansando. Leva alguns segundos.");
 const waiting = () => cover("Aguardando a transmissão", "O vídeo aparece aqui assim que ela começar. Enquanto isso, dá para conversar.");
 
 function showCamera(title) {
@@ -258,7 +259,7 @@ function connect() {
         myId = msg.id;
         iceServers = msg.iceServers;
         live = msg.live;
-        live ? subscribe() : (dropPeer(), waiting());
+        live ? subscribe() : (dropPeer(), msg.sleeping ? waking() : waiting());
         pushKey = msg.pushKey;
         showCamera(msg.camera);
         syncPush(pushKey);
@@ -274,7 +275,8 @@ function connect() {
         dropPeer();
         video.srcObject = null;
         $("mute").hidden = true;
-        cover("Transmissão pausada", "Pode deixar esta página aberta: o vídeo volta sozinho.");
+        if (msg.sleeping) waking();
+        else cover("Transmissão pausada", "Pode deixar esta página aberta: o vídeo volta sozinho.");
         break;
       case "offer": onOffer(msg); break;
       case "sub_error": if (msg.n === round) retrySubscribe(); break;

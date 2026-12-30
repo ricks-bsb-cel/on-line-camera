@@ -76,14 +76,20 @@ class LiveService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("live", "Transmissão no ar", NotificationManager.IMPORTANCE_LOW),
         )
-        val live = App.studio.state.value.live != Live.OFF
+        val state = App.studio.state.value.live
+        val live = state != Live.OFF
+        val (title, text) = when (state) {
+            Live.OFF -> "Câmera em espera" to "O administrador pode ligar a transmissão."
+            Live.SLEEPING -> "Pronta para transmitir" to "A câmera liga sozinha quando alguém entrar."
+            else -> "Você está ao vivo" to "Toque para abrir."
+        }
         val action = PendingIntent.getService(
             this, if (live) 1 else 2, Intent(this, LiveService::class.java).setAction(if (live) PAUSE else LEAVE), PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, "live")
-            .setSmallIcon(R.drawable.ic_live)
-            .setContentTitle(if (live) "Você está ao vivo" else "Câmera em espera")
-            .setContentText(if (live) "Toque para abrir." else "O administrador pode ligar a transmissão.")
+            .setSmallIcon(if (state == Live.SLEEPING) R.drawable.ic_moon else R.drawable.ic_live)
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(open(this))
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, if (live) "Pausar" else "Sair da espera", action).build())
@@ -111,15 +117,18 @@ class LiveService : Service() {
         private fun open(c: Context) =
             PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
+        /** A câmera fechou: o aviso de que está ao vivo não vale mais. */
+        fun clearWarning(c: Context) = c.getSystemService(NotificationManager::class.java).cancel(REMOTE_ID)
+
         /** Quem está com o celular precisa saber que ele começou a filmar. */
-        fun warnRemote(c: Context) {
+        fun warnLive(c: Context, why: String) {
             val nm = c.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel("remote", "Transmissão ligada de longe", NotificationManager.IMPORTANCE_HIGH))
+            nm.createNotificationChannel(NotificationChannel("remote", "Câmera ligada sem você tocar", NotificationManager.IMPORTANCE_HIGH))
             nm.notify(
                 REMOTE_ID,
                 Notification.Builder(c, "remote").setSmallIcon(R.drawable.ic_live).setAutoCancel(true)
                     .setContentTitle("Este celular está ao vivo")
-                    .setContentText("O administrador ligou a transmissão.")
+                    .setContentText(why)
                     .setContentIntent(open(c)).build(),
             )
         }

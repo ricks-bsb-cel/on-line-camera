@@ -2,7 +2,7 @@
 body:has(.panel:not([hidden])) { background: #170b10; }
 .panel button, .panel a, dialog button { min-height: 44px; border-radius: 999px; font-weight: 600; font-size: 16px; }
 .panel header { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; margin-bottom: 18px; }
-.panel h1 { flex: 1 1 auto; margin: 0; font-size: clamp(26px, 3vw, 34px); line-height: 1.1; letter-spacing: -.02em; }
+.panel h1 { flex: 1 1 0; min-width: 0; margin: 0; font-size: clamp(26px, 3vw, 34px); line-height: 1.1; letter-spacing: -.02em; }
 #logout { padding: 0 16px; background: rgb(255 255 255 / .1); }
 .join { display: flex; align-items: center; gap: 12px; min-height: 44px; color: #d9bfc6; cursor: pointer; }
 .join input { appearance: none; width: 48px; height: 28px; margin: 0; border-radius: 99px; background: rgb(255 255 255 / .22); position: relative; flex: none; cursor: pointer; }
@@ -33,6 +33,8 @@ body:has(.panel:not([hidden])) { background: #170b10; }
 .tag span { display: flex; align-items: center; gap: 5px; padding-left: 9px; border-left: 1.5px solid rgb(255 255 255 / .3); }
 .live .tag span { border-color: rgb(34 7 0 / .35); }
 .tag { white-space: nowrap; }
+.tag.moon { padding: 4px 9px; }
+.tag.moon svg { width: 20px; height: 20px; }
 .tag svg { width: 17px; height: 17px; }
 .corner { display: flex; align-items: center; gap: 12px; flex: none; }
 .invite { display: grid; place-items: center; width: 44px; margin: -7px -4px -7px 0; padding: 0; background: rgb(255 255 255 / .17); color: #fff; }
@@ -49,6 +51,7 @@ body:has(.panel:not([hidden])) { background: #170b10; }
 .tools > * { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; padding: 0 11px; background: rgb(255 255 255 / .17); color: #fff; text-decoration: none; }
 .live .tools > * { background: rgb(60 42 49 / .82); }
 .tools > .watch { background: #fff; color: #170b10; padding: 0 17px 0 11px; }
+.tools > .watch[aria-label] { padding: 0 11px; }
 .tools svg { width: 21px; height: 21px; }
 .tools button:disabled { opacity: .7; }
 .panel :is(button, a):hover { filter: brightness(1.12); }

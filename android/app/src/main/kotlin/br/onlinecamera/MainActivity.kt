@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
         var qr by rememberSaveable { mutableStateOf(false) }
 
         LaunchedEffect(s.live) {
-            if (s.live != Live.OFF) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (s.live != Live.OFF && s.live != Live.SLEEPING) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         val snack = remember { SnackbarHostState() }
@@ -246,7 +246,7 @@ class MainActivity : ComponentActivity() {
                     it.release()
                 },
             )
-            if (s.camera !is CameraState.Running) CameraHelp(s.camera, s.phone, Modifier.matchParentSize())
+            if (s.camera !is CameraState.Running) CameraHelp(s.camera, s.phone, s.live == Live.SLEEPING, Modifier.matchParentSize())
             if (s.phone) {
                 Row(Modifier.align(Alignment.TopEnd).padding(6.dp), Arrangement.spacedBy(6.dp)) {
                     SourceButton("Virar câmera", studio::flipCamera)
@@ -261,8 +261,12 @@ class MainActivity : ComponentActivity() {
                     Live.STARTING -> Triple("Conectando", Color(0xCC10141A), Ink)
                     Live.ON -> Triple("Ao vivo", LiveRed, Color(0xFF1D0600))
                     Live.RECOVERING -> Triple("Reconectando", Action, OnAction)
+                    Live.SLEEPING -> Triple("", Color(0xCC10141A), Ink)
                 }
-                Tag(text, color, ink)
+                if (s.live == Live.SLEEPING) Icon(
+                    painterResource(R.drawable.ic_moon), "Câmera fechada até alguém entrar", tint = ink,
+                    modifier = Modifier.background(color, RoundedCornerShape(6.dp)).padding(5.dp).size(18.dp),
+                ) else Tag(text, color, ink)
                 if (s.muted || !micAllowed) {
                     Spacer(Modifier.width(8.dp))
                     Tag("Sem som", Action, OnAction)
@@ -295,6 +299,15 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun Toggle(text: String, on: Boolean, change: (Boolean) -> Unit) = Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, Modifier.weight(1f).padding(end = 12.dp))
+        Switch(on, null)
+    }
+
+    @Composable
     private fun SourceButton(text: String, click: () -> Unit) = FilledTonalButton(
         onClick = click, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp),
         colors = ButtonDefaults.filledTonalButtonColors(Color(0xCC10141A), Ink),
@@ -307,8 +320,8 @@ class MainActivity : ComponentActivity() {
     )
 
     @Composable
-    private fun CameraHelp(c: CameraState, phone: Boolean, modifier: Modifier) {
-        val (title, text) = when (c) {
+    private fun CameraHelp(c: CameraState, phone: Boolean, sleeping: Boolean, modifier: Modifier) {
+        val (title, text) = if (sleeping) "Pronta para transmitir" to "Ninguém está assistindo. A câmera liga sozinha quando alguém entrar." else when (c) {
             CameraState.None if phone -> "Câmera do celular" to "Permita o uso da câmera para ver a imagem."
             CameraState.None -> "Conecte a câmera" to "Ligue a Osmo Pocket no celular pelo cabo USB-C e escolha Webcam na tela dela."
             CameraState.NeedsPermission -> "Permita o uso da câmera" to "O Android vai perguntar se este app pode acessá-la."
@@ -320,8 +333,10 @@ class MainActivity : ComponentActivity() {
             modifier.background(Color(0xD9080B0F)).padding(horizontal = 24.dp, vertical = 12.dp),
             Arrangement.Center, Alignment.CenterHorizontally,
         ) {
+            if (sleeping) Icon(painterResource(R.drawable.ic_moon), null, Modifier.padding(bottom = 8.dp).size(40.dp), tint = Ink)
             Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(text, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+            if (sleeping) return@Column
             if (!phone && c !is CameraState.Opening) {
                 TextButton(onClick = { askPermissions(); studio.usePhone(true) }) { Text("Usar a câmera do celular") }
             }
@@ -471,14 +486,16 @@ class MainActivity : ComponentActivity() {
                 s.modes.forEach { m -> Choice(m.label, mode == m.id) { mode = m.id } }
                 if (s.modes.isEmpty()) Text("Conecte a câmera para ver os modos dela.", color = Muted, fontSize = 13.sp)
 
+                Heading("Poupar bateria sem ninguém assistindo")
+                Toggle("Com a câmera do celular", s.restPhone) { studio.setRest(true, it) }
+                Toggle("Com a câmera USB (Osmo)", s.restUsb) { studio.setRest(false, it) }
+                Text(
+                    "Depois de 1 minuto sem ninguém, a câmera fecha para poupar bateria e internet. Quando alguém entra pelo link, ela liga sozinha em alguns segundos, com um aviso neste celular. Para que ninguém possa ligá-la, toque em Pausar. A Osmo pode desligar enquanto espera: teste antes de confiar.",
+                    color = Muted, fontSize = 13.sp,
+                )
+
                 Heading("Controle de longe")
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(s.remote, role = Role.Switch, onValueChange = studio::setRemote),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Deixar o administrador ligar a transmissão", Modifier.weight(1f).padding(end = 12.dp))
-                    Switch(s.remote, null)
-                }
+                Toggle("Deixar o administrador ligar a transmissão", s.remote, studio::setRemote)
                 Text(
                     "O administrador poderá ligar a câmera e o som deste celular quando quiser, mesmo com a tela apagada. Uma notificação fica visível enquanto isso for possível, e outra avisa quando ele ligar. Gasta mais bateria: prefira deixar na tomada.",
                     color = Muted, fontSize = 13.sp,
