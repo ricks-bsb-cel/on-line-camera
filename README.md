@@ -32,7 +32,7 @@ Segredos do Worker (painel do Cloudflare; **nunca** no repositório, que é púb
 | `SFU_APP_TOKEN` | "App Secret" do mesmo app |
 | `OWNER_KEY` | Opcional: chave do primeiro celular, de antes do cadastro automático; mantém o link antigo dele |
 | `DOWNLOAD_PASSWORD` | Senha do download do app na página inicial (mínimo de 8 caracteres). Sem ela, o download fica fechado |
-| `ADMIN_PASSWORD` | Senha da página `/admin`, que lista, bloqueia e exclui câmeras (mínimo de 8 caracteres) |
+| `ADMIN_PASSWORD` | Senha da página `/admin`, que lista, suspende e exclui câmeras (mínimo de 8 caracteres) |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Opcionais: chave de Realtime > TURN, para espectadores em redes que bloqueiam UDP |
 
 Cada celular se cadastra sozinho na primeira abertura do app e ganha link, conversa e espectadores próprios.
@@ -72,7 +72,7 @@ Depois de 1 minuto sem ninguém assistindo, o app fecha a câmera e para de envi
 reabre sozinha. Vale por padrão para a câmera do celular e é opcional para a USB (Ajustes).
 
 `/admin` lista todas as câmeras e permite assistir, ligar e desligar o som e o
-chat, trocar o link, bloquear, excluir e pausar novos cadastros. O administrador
+chat, trocar o link, suspender, excluir e pausar novos cadastros. O administrador
 aparece na lista de pessoas de quem transmite. Ligar a transmissão a distância exige o app 0.7 e a autorização do
 dono do celular, em Ajustes > Controle de longe; o app avisa sempre que isso acontece.
 
@@ -80,7 +80,7 @@ dono do celular, em Ajustes > Controle de longe; o app avisa sempre que isso aco
 
 - A câmera precisa oferecer MJPEG ou vídeo sem compressão por USB. H.264 por USB ainda não é lido.
 - O nome digitado pelo espectador não é verificado.
-- Remover uma pessoa não a bloqueia; para isso, revogue o link.
+- Remover uma pessoa não a bloqueia; para isso, troque o link.
 
 ## Publicação
 

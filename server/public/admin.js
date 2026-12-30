@@ -62,7 +62,7 @@ function button(cls, html, text, label, run) {
 const nameOf = (c) => c.name || (c.main ? "Celular original" : "Sem nome");
 
 function state(c) {
-  if (c.blocked) return "Bloqueada";
+  if (c.blocked) return "Suspensa";
   if (c.live) return "Ao vivo";
   if (c.sleeping && c.online) return "Pronta, liga quando alguém entrar";
   const waiting = c.viewers ? `, ${people(c.viewers)} esperando` : "";
@@ -180,7 +180,7 @@ function paint(c) {
     tools.push(button(c.chat ? "" : "off", c.chat ? icon.chat : icon.chatOff, "", `${c.chat ? "Desligar" : "Ligar"} o chat de ${name}`, () => act("chat", { id: c.id, on: !c.chat })));
   }
   if (busyWith) tools[ordered - 1]?.setAttribute("disabled", "");
-  if (c.blocked) tools.push(button("", "", "Desbloquear", "", () => act("block", { id: c.id, on: false })));
+  if (c.blocked) tools.push(button("", "", "Reativar", "", () => act("block", { id: c.id, on: false })));
   tools.push(button("", icon.more, "", `Mais opções de ${name}`, () => openMore(c.id)));
   t.tools.replaceChildren(...tools);
   return t;
@@ -329,13 +329,13 @@ function fillMore() {
     : !hasSound(c) ? "Para controlar o som, atualize o app deste celular."
     : "O dono desligou o som e não autorizou o controle de longe.";
   const removable = !c.main && !c.online && !c.live;
-  $("more-block").textContent = c.blocked ? "Desbloquear câmera" : "Bloquear câmera";
+  $("more-block").textContent = c.blocked ? "Reativar câmera" : "Suspender câmera";
   $("more-block").classList.toggle("danger", !c.blocked);
   $("more-block-text").textContent = c.blocked
     ? "O mesmo link volta a funcionar. Se o app estiver aberto naquele celular, ele se reconecta sozinho em até 20 segundos."
-    : "Impede este celular de transmitir. Quem assiste é desconectado e o link para de funcionar até você desbloquear. Para só interromper o vídeo, use Parar.";
+    : "Esta câmera deixa de transmitir e o link para de funcionar até você reativar. O celular em si não é bloqueado: tudo nele continua normal. Para só interromper o vídeo, use Parar.";
   $("more-remove-text").textContent = c.blocked
-    ? "O cartão e o link deixam de existir. O bloqueio também: se o app for aberto de novo naquele celular, ele pode se cadastrar com um link novo."
+    ? "O cartão e o link deixam de existir. A suspensão também: se o app for aberto de novo naquele celular, ele pode se cadastrar com um link novo."
     : "O link deixa de existir e a vaga fica livre. Se o app for aberto de novo, a câmera volta com um link novo.";
   $("more-remove").hidden = $("more-remove-text").hidden = !removable;
 }

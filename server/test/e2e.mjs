@@ -456,18 +456,18 @@ try {
     await admin.click(option);
     if (option !== "#more-block") return;
     // A janela fica aberta e mostra o resultado na própria câmera.
-    await until("bloqueio à vista", async () => (await admin.textContent("#more-block")) === "Desbloquear câmera" && (await admin.textContent("#more-facts")).includes("Bloqueada"));
+    await until("suspensão à vista", async () => (await admin.textContent("#more-block")) === "Reativar câmera" && (await admin.textContent("#more-facts")).includes("Suspensa"));
     if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-bloqueada.png") });
     await admin.click("#more-close");
   };
-  // Bloquear e desbloquear pela janela, sem trocar de lugar.
+  // Suspender e reativar pela janela, sem trocar de lugar.
   const before = await places();
   await more("Quintal da Lu", "#more-block"); assert.deepEqual(await places(), before, "a ordem não muda");
   await row("Quintal da Lu").getByLabel("Mais opções de Quintal da Lu").click(); await admin.click("#more-block");
-  await until("desbloqueada pela janela", async () => (await admin.textContent("#more-block")) === "Bloquear câmera");
+  await until("reativada pela janela", async () => (await admin.textContent("#more-block")) === "Suspender câmera");
   await admin.click("#more-close"); assert.deepEqual(await places(), before);
   await more("Quintal da Lu", "#more-block");
-  await says("Quintal da Lu", "Bloqueada");
+  await says("Quintal da Lu", "Suspensa");
   await gate(outro, "Este link não vale mais");
   await until("app derrubado", () => owner2.readyState === WebSocket.CLOSED);
   assert.equal((await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: auth2 })).status, 403);
@@ -475,19 +475,19 @@ try {
   assert.equal(last("live").live, true, "a outra câmera segue no ar");
   if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin2.png") });
   assert.equal(await row("Quintal da Lu").locator(".battery").isVisible(), false);
-  // Bloqueado, o celular continua tentando entrar e informa a bateria no próprio pedido.
+  // Suspenso, o celular continua tentando entrar e informa a bateria no próprio pedido.
   const refusedWs = await new Promise((r) => {
     const w = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: { ...auth2, "X-Battery": "57+", "X-App": "0.9" } });
     w.once("unexpected-response", (_, res) => { r(res.statusCode); w.terminate(); }); w.on("error", () => {});
   });
   assert.equal(refusedWs, 403);
-  await says("Quintal da Lu", "57%"); await says("Quintal da Lu", "App 0.9, desatualizado"); await says("Quintal da Lu", "Bloqueada");
-  await row("Quintal da Lu").getByText("Desbloquear").click();
+  await says("Quintal da Lu", "57%"); await says("Quintal da Lu", "App 0.9, desatualizado"); await says("Quintal da Lu", "Suspensa");
+  await row("Quintal da Lu").getByText("Reativar").click();
   await says("Quintal da Lu", "Desligada");
   const owner3 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });
   const back = await new Promise((r) => owner3.once("message", (d) => r(JSON.parse(d))));
-  assert.equal(back.link, hello2.link, "desbloquear mantém o link");
-  step("admin: senha, lista, bateria, miniatura, assistir, bloquear corta tudo e desbloquear mantém o link");
+  assert.equal(back.link, hello2.link, "reativar mantém o link");
+  step("admin: senha, lista, bateria, miniatura, assistir, suspender corta tudo e reativar mantém o link");
   const novo2 = await fetch(`${BASE}/api/owner/revoke`, { method: "POST", headers: auth2 }).then((r) => r.json());
   assert.match(novo2.link, /\/v\/[\w-]{30}$/);
   assert.notEqual(novo2.link, hello2.link);
@@ -496,8 +496,8 @@ try {
   await admin.click("#open"); await until("pausado", async () => (await fetch(`${BASE}/api/owner/register`, {
     method: "POST", headers: { Authorization: "Bearer quarta-chave-de-teste-02" }, body: JSON.stringify({ name: "X", code: CODE }),
   }).then((r) => r.json())).error.includes("pausados"));
-  await more("Quintal da Lu", "#more-block"); await says("Quintal da Lu", "Bloqueada");
-  await more("Quintal da Lu", "#more-remove"); // Bloqueada também pode ser excluída.
+  await more("Quintal da Lu", "#more-block"); await says("Quintal da Lu", "Suspensa");
+  await more("Quintal da Lu", "#more-remove"); // Suspensa também pode ser excluída.
   await until("câmera excluída", async () => (await row("Quintal da Lu").count()) === 0);
   assert.equal(await register(KEY2, { name: "Volta", code: CODE }), 403, "cadastros pausados");
   assert.equal(await register(KEY, { name: "Sala" }), 200, "pausa não afeta quem já existe");

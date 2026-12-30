@@ -22,13 +22,13 @@ interface Conn {
 }
 
 export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } as const;
-export const BLOCKED = "Esta câmera foi bloqueada pelo administrador.";
+export const BLOCKED = "O administrador suspendeu esta câmera. Ela volta quando for reativada.";
 /** Tolerância para o celular trocar de rede sem encerrar a transmissão. */
 const OWNER_GRACE_MS = 30_000;
 const MAX_CHAT = 500;
 const CHAT_INTERVAL_MS = 400;
 const THUMB_WAIT_MS = 6_000;
-/** Bloqueado, o celular só tenta entrar de tempos em tempos; grava a bateria no máximo uma vez por minuto. */
+/** Suspenso, o celular só tenta entrar de tempos em tempos; grava a bateria no máximo uma vez por minuto. */
 const KNOCK_SAVE_MS = 55_000;
 const KNOCK_FRESH_MS = 5 * 60_000;
 const HEART_INTERVAL_MS = 150;
@@ -156,7 +156,7 @@ export class Room extends DurableObject<Env> {
     };
   }
 
-  /** Última bateria informada por um celular bloqueado, se for recente. */
+  /** Última bateria informada por um celular suspenso, se for recente. */
   private async knockBattery(): Promise<Battery | null> {
     const last = await this.ctx.storage.get<Battery & { at: number }>("knock");
     return last && Date.now() - last.at < KNOCK_FRESH_MS ? { level: last.level, charging: last.charging } : null;
@@ -223,11 +223,11 @@ export class Room extends DurableObject<Env> {
     return hit.length > 0;
   }
 
-  /** Bloqueada: encerra a transmissão, derruba todos e recusa novas entradas. O link é guardado. */
+  /** Suspensa: encerra a transmissão, derruba todos e recusa novas entradas. O link é guardado. */
   async setBlocked(on: boolean) {
     if (!on) return void (await this.ctx.storage.delete(["blocked", "knock"]));
     await this.ctx.storage.put("blocked", true);
-    await this.shut("Câmera bloqueada");
+    await this.shut("Câmera suspensa");
   }
 
   /** Apaga uma câmera desligada; falso se ela estiver em uso. */
@@ -371,7 +371,7 @@ export class Room extends DurableObject<Env> {
     const given = url.searchParams.get("t") ?? "";
     // Sala que nunca foi aberta por um celular: recusa sem gravar nada.
     if (!(await this.ctx.storage.get("token"))) return this.reject(CLOSE.INVALID, "Link inválido");
-    if (await this.isBlocked()) return this.reject(CLOSE.INVALID, "Câmera bloqueada");
+    if (await this.isBlocked()) return this.reject(CLOSE.INVALID, "Câmera suspensa");
     const camera = (await this.ctx.storage.get<string>("name")) ?? "";
     const iceServers = await this.iceServers();
     const live = await this.live();
@@ -401,7 +401,7 @@ export class Room extends DurableObject<Env> {
     await this.ctx.storage.put("origin", url.origin);
     await this.noteApp(req.headers.get("X-App"));
     await this.ctx.storage.deleteAlarm();
-    // Conferido de novo: o bloqueio pode ter chegado durante as consultas acima.
+    // Conferido de novo: a suspensão pode ter chegado durante as consultas acima.
     if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
     this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, sleeping, iceServers, chat });
