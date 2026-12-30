@@ -476,14 +476,19 @@ export class Room extends DurableObject<Env> {
     this.broadcast("owner", { type: "live", live: false });
   }
 
-  private async revoke(linkFor: (token: string) => string): Promise<Response> {
+  /** Pedido do painel: o link antigo morre e o celular recebe o novo. */
+  async renewLink(base: string) {
+    await this.revoke((token) => base + token, true);
+  }
+
+  private async revoke(linkFor: (token: string) => string, byAdmin = false): Promise<Response> {
     const token = randomToken();
     await this.ctx.storage.put("token", token);
     // Quem tinha o link antigo também deixa de ser avisado.
     await this.ctx.storage.delete("push");
     await Promise.all(this.sockets("viewer").map((v) => this.drop(v.ws, v.conn, CLOSE.REVOKED, "Link revogado")));
     const link = linkFor(token);
-    this.broadcast("owner", { type: "link", link });
+    this.broadcast("owner", { type: "link", link, byAdmin });
     await this.presence();
     return json({ link });
   }

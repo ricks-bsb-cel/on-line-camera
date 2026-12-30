@@ -71,6 +71,12 @@ export class Registry extends DurableObject<Env> {
       await roomFor(this.env, id).setBlocked(body?.on === true);
       return this.list();
     }
+    if (route === "POST /link") {
+      const room = roomFor(this.env, id), { blocked, token } = await room.status();
+      if (blocked || !token) return json({ error: "Esta câmera não tem um link ativo agora." }, 409);
+      await room.renewLink(`${url.origin}/v/${id}`);
+      return this.list();
+    }
     if (route === "POST /chat") {
       await roomFor(this.env, id).setChat(body?.on === true);
       return this.list();

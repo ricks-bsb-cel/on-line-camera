@@ -253,13 +253,14 @@ let inviting = null;
 function openInvite(id) {
   const c = tiles.get(id)?.camera;
   if (!c?.link) return;
-  inviting = { name: nameOf(c), url: new URL(c.link, location.origin).href };
+  inviting = { id, name: nameOf(c), url: new URL(c.link, location.origin).href };
   $("invite-name").textContent = `Convidar para ${inviting.name}`;
   $("invite-link").value = inviting.url;
   $("invite-send").hidden = !navigator.share;
   $("invite-copy").classList.toggle("main", !navigator.share);
   $("invite-done").textContent = "";
-  $("invite").showModal();
+  askRenew(false);
+  if (!$("invite").open) $("invite").showModal();
 }
 
 $("invite-send").addEventListener("click", async () => {
@@ -278,6 +279,21 @@ $("invite-copy").addEventListener("click", async () => {
     $("invite-link").select();
     $("invite-done").textContent = "Não deu para copiar sozinho. O link está selecionado, copie por ele.";
   }
+});
+function askRenew(yes) {
+  $("invite-sure").hidden = !yes;
+  $("invite-renew").hidden = yes;
+}
+$("invite-renew").addEventListener("click", () => { $("invite-done").textContent = ""; askRenew(true); });
+$("invite-renew-no").addEventListener("click", () => askRenew(false));
+$("invite-renew-yes").addEventListener("click", async () => {
+  const { id } = inviting;
+  $("invite-renew-yes").disabled = true;
+  const ok = await act("link", { id });
+  $("invite-renew-yes").disabled = false;
+  if (!$("invite").open || inviting.id !== id) return;
+  if (ok) openInvite(id);
+  $("invite-done").textContent = ok ? "Pronto. Este é o link novo." : "Não consegui trocar. O link atual continua valendo.";
 });
 $("invite-close").addEventListener("click", () => $("invite").close());
 $("invite").addEventListener("click", (e) => e.target === $("invite") && $("invite").close());

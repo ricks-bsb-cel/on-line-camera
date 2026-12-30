@@ -463,7 +463,10 @@ class Studio(private val context: Context) {
                 if (ui.value.live == Live.SLEEPING && !known) scope.launch { runCatching { api.post("sleep") } }
                 if (known && ui.value.live == Live.OFF) scope.launch { runCatching { api.post("pause") } }
             }
-            "link" -> ui.update { it.copy(link = m.getString("link")) }
+            "link" -> {
+                ui.update { it.copy(link = m.getString("link")) }
+                if (m.optBoolean("byAdmin")) record(Kind.INFO, "O administrador trocou o link")
+            }
             "presence" -> {
                 val list = m.getJSONArray("viewers")
                 ui.update { s ->

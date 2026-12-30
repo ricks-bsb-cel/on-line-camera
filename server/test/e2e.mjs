@@ -258,11 +258,13 @@ try {
   assert.equal(hello2.live, false, "a transmissão do primeiro não aparece no segundo");
   await fetch(`${BASE}/api/owner/pause`, { method: "POST", headers: auth2 });
   assert.notEqual(last("live").live, false, "pausar o segundo não pausa o primeiro");
-  const outro = await join("Outro", hello2.link);
+  let outro = await join("Outro", hello2.link);
   const people2 = () => inbox2.findLast((m) => m.type === "presence")?.viewers.map((v) => v.name) ?? [];
   await until("espectador do segundo", () => people2().includes("Outro"));
   assert.ok(!people().includes("Outro"));
-  await until("nome da câmera", async () => (await outro.textContent("#camera")) === "Quintal da Lu");
+  // Só a resposta do servidor muda a capa; o nome da câmera pode chegar antes da conexão.
+  await title(outro, "Aguardando a transmissão");
+  assert.equal(await outro.textContent("#camera"), "Quintal da Lu");
   await outro.fill("#text", "só no segundo"); await outro.press("#text", "Enter");
   await until("chat do segundo", () => inbox2.some((m) => m.type === "chat" && m.text === "só no segundo"));
   assert.ok(!inbox.some((m) => m.text === "só no segundo"));
@@ -428,6 +430,26 @@ try {
     }
     await admin.click("#invite-close");
   }
+  // Trocar o link pelo painel: o antigo morre, o app recebe o novo e a outra câmera não é afetada.
+  const card = row("Quintal da Lu"), oldLink = hello2.link;
+  await card.getByLabel("Convidar para Quintal da Lu").click();
+  await admin.click("#invite-renew");
+  if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-trocar.png") });
+  await admin.click("#invite-renew-no");
+  assert.equal(await admin.inputValue("#invite-link"), oldLink, "desistir mantém o link");
+  await admin.click("#invite-renew"); await admin.click("#invite-renew-yes");
+  await until("link novo à vista", async () => (await admin.textContent("#invite-done")) === "Pronto. Este é o link novo.");
+  const renewed = await admin.inputValue("#invite-link");
+  assert.match(renewed, /\/v\/[\w-]{30}$/); assert.notEqual(renewed, oldLink);
+  await until("app recebe o link novo", () => inbox2.some((m) => m.type === "link" && m.link === renewed && m.byAdmin));
+  await gate(outro, "Este link não vale mais");
+  await gate(await join("Antigo", oldLink), "Este link não vale mais");
+  outro = await join("Outro", renewed);
+  await title(outro, "Aguardando a transmissão");
+  hello2.link = renewed;
+  assert.ok(!inbox.some((m) => m.type === "link" && m.byAdmin), "a outra câmera mantém o link");
+  await admin.click("#invite-close");
+  step("trocar o link pelo painel mata o antigo e mantém a câmera");
   const more = async (name, option) => {
     await row(name).getByLabel(`Mais opções de ${name}`).click();
     if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-mais.png") });

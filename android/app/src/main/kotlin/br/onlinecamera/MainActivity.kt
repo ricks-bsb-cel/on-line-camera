@@ -406,13 +406,7 @@ class MainActivity : ComponentActivity() {
     private fun People(s: UiState, close: () -> Unit) {
         var confirm by remember { mutableStateOf(false) }
         if (confirm) {
-            AlertDialog(
-                onDismissRequest = { confirm = false },
-                title = { Text("Revogar o link?") },
-                text = { Text("Todos serão desconectados na hora e o link atual deixa de funcionar. Um link novo será criado para você enviar a quem quiser. Quem recebia avisos precisa abrir o link novo para voltar a receber.") },
-                confirmButton = { TextButton(onClick = { studio.revoke(); confirm = false; close() }) { Text("Revogar") } },
-                dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
-            )
+            RenewLink({ confirm = false }) { close() }
             return
         }
         AlertDialog(
@@ -429,7 +423,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (s.viewers.isNotEmpty()) {
-                        Text("Quem for removido ainda pode voltar pelo link. Para impedir, revogue o link.", color = Muted, fontSize = 13.sp)
+                        Text("Quem for removido ainda pode voltar pelo link. Para impedir, troque o link.", color = Muted, fontSize = 13.sp)
                     }
                     if (s.alerts > 0) {
                         Text(
@@ -445,10 +439,19 @@ class MainActivity : ComponentActivity() {
             },
             confirmButton = { TextButton(onClick = close) { Text("Fechar") } },
             dismissButton = {
-                TextButton(onClick = { confirm = true }, enabled = s.online) { Text("Revogar link", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { confirm = true }, enabled = s.online) { Text("Trocar link", color = MaterialTheme.colorScheme.error) }
             },
         )
     }
+
+    @Composable
+    private fun RenewLink(close: () -> Unit, done: () -> Unit) = AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Trocar o link?") },
+        text = { Text("Todos serão desconectados na hora e o link atual deixa de funcionar. Um link novo será criado para você enviar a quem quiser. Quem recebia avisos precisa abrir o link novo para voltar a receber.") },
+        confirmButton = { TextButton(onClick = { studio.revoke(); close(); done() }) { Text("Trocar") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancelar") } },
+    )
 
     @Composable
     private fun Settings(s: UiState, close: () -> Unit) {
@@ -528,6 +531,12 @@ class MainActivity : ComponentActivity() {
                     confirmButton = { TextButton(onClick = { studio.clearHistory(); confirm = false }) { Text("Apagar") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
                 )
+
+                Heading("Link da câmera")
+                var renew by rememberSaveable { mutableStateOf(false) }
+                Text("Troque o link quando não quiser mais que as pessoas que o receberam assistam. A câmera continua a mesma.", color = Muted, fontSize = 13.sp)
+                FilledTonalButton(onClick = { renew = true }, enabled = s.online, shape = RoundedCornerShape(8.dp)) { Text("Trocar link") }
+                if (renew) RenewLink({ renew = false }) {}
 
                 Heading("Aplicativo")
                 Text("Versão instalada: ${BuildConfig.VERSION_NAME}")

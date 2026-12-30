@@ -72,7 +72,7 @@ Depois de 1 minuto sem ninguém assistindo, o app fecha a câmera e para de envi
 reabre sozinha. Vale por padrão para a câmera do celular e é opcional para a USB (Ajustes).
 
 `/admin` lista todas as câmeras e permite assistir, ligar e desligar o som e o
-chat, bloquear, excluir e pausar novos cadastros. O administrador
+chat, trocar o link, bloquear, excluir e pausar novos cadastros. O administrador
 aparece na lista de pessoas de quem transmite. Ligar a transmissão a distância exige o app 0.7 e a autorização do
 dono do celular, em Ajustes > Controle de longe; o app avisa sempre que isso acontece.
 
