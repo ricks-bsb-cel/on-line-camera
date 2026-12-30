@@ -50,6 +50,8 @@ data class UiState(
     val remote: Boolean = false,
     val restPhone: Boolean = true,
     val restUsb: Boolean = false,
+    /** Versão mais nova que a instalada, quando existe. */
+    val update: String? = null,
     val chat: List<Entry> = emptyList(),
     val stats: LiveStats? = null,
     val notice: String? = null,
@@ -173,6 +175,7 @@ class Studio(private val context: Context) {
     /** Fora do ar, a câmera do celular só fica aberta com o app na tela. */
     fun visible(yes: Boolean) {
         onScreen = yes
+        if (yes) checkUpdate()
         // Só com o app na tela o Android deixa entrar em espera.
         if (yes && prefs.remote) LiveService.start(context)
         tellRemote()
@@ -232,6 +235,20 @@ class Studio(private val context: Context) {
         setMuted(!on, byAdmin = true)
         record(Kind.INFO, "O administrador ${if (on) "ligou" else "desligou"} o som")
         if (on && !onScreen && ui.value.live != Live.OFF && ui.value.live != Live.SLEEPING) LiveService.warnLive(context, "O administrador ligou o som.")
+    }
+
+    private var checkedAt = 0L
+
+    private fun checkUpdate() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!prefs.configured || (checkedAt > 0 && now - checkedAt < UPDATE_EVERY_MS)) return
+        checkedAt = now
+        scope.launch {
+            runCatching { api.latest() }
+                .onSuccess { v -> ui.update { it.copy(update = v?.takeIf { isNewer(it, BuildConfig.VERSION_NAME) }) } }
+                // Sem rede: tenta de novo na próxima conexão.
+                .onFailure { checkedAt = 0 }
+        }
     }
 
     private var battery: Pair<Int, Boolean>? = null
@@ -380,6 +397,7 @@ class Studio(private val context: Context) {
         if (prefs.registered != prefs.identity) return register()
         lateinit var mine: WebSocket
         mine = api.open(
+            battery,
             onMessage = { m -> scope.launch { if (socket === mine) onMessage(m) } },
             onClosed = { e ->
                 scope.launch {
@@ -438,6 +456,7 @@ class Studio(private val context: Context) {
                 ui.update { it.copy(online = true, serverError = null, link = m.getString("link"), chatOn = m.optBoolean("chat", true)) }
                 tellRemote()
                 tellBattery()
+                checkUpdate()
                 // O app foi fechado no meio de uma transmissão: encerra a que ficou pendurada.
                 val known = m.optBoolean("live") || m.optBoolean("sleeping")
                 // Ficou sem rede enquanto hibernava e o servidor deu a transmissão por encerrada.
@@ -627,6 +646,7 @@ class Studio(private val context: Context) {
     private companion object {
         const val MAX_ENTRIES = 2000
         const val REST_AFTER_S = 60
+        const val UPDATE_EVERY_MS = 3_600_000L
     }
 
     // ---------- Diagnóstico ----------

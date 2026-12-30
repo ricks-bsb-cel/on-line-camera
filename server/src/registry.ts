@@ -114,6 +114,7 @@ export class Registry extends DurableObject<Env> {
         return { ...d, main: !d.id, ...status, link: token && !status.blocked ? `/v/${d.id}${token}` : null };
       }),
     );
-    return json({ cameras, paused: !!(await this.ctx.storage.get("paused")), used: all.length - 1, max: this.max });
+    const latest = await this.env.RELEASE.get(this.env.RELEASE.idFromName("main")).latest();
+    return json({ cameras, latest, paused: !!(await this.ctx.storage.get("paused")), used: all.length - 1, max: this.max });
   }
 }

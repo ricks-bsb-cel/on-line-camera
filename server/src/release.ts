@@ -23,6 +23,11 @@ export class Release extends DurableObject<Env> {
     return !!given && !!this.env.RELEASE_HASH && sameSecret(hex(await sha256(given)), this.env.RELEASE_HASH);
   }
 
+  /** Versão publicada do app, para o painel. */
+  async latest(): Promise<string | null> {
+    return (await this.ctx.storage.get<Meta>("meta"))?.version ?? null;
+  }
+
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const meta = await this.ctx.storage.get<Meta>("meta");

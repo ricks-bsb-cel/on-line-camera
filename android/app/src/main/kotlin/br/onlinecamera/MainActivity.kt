@@ -298,6 +298,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Página de download do próprio servidor, que pede a senha. */
+    private fun openDownload() {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(studio.prefs.server))) }
+            .onFailure { android.widget.Toast.makeText(this, "Nenhum navegador encontrado.", android.widget.Toast.LENGTH_LONG).show() }
+    }
+
     @Composable
     private fun Toggle(text: String, on: Boolean, change: (Boolean) -> Unit) = Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, role = Role.Switch, onValueChange = change),
@@ -352,6 +358,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Controls(s: UiState, openPeople: () -> Unit, openQr: () -> Unit, openSettings: () -> Unit) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            s.update?.let { v ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Há uma versão nova do app: $v", Modifier.weight(1f), fontSize = 14.sp)
+                    TextButton(onClick = ::openDownload) { Text("Atualizar") }
+                }
+            }
             if (!s.online) {
                 val text = when {
                     s.serverError != null -> s.serverError
@@ -516,6 +528,13 @@ class MainActivity : ComponentActivity() {
                     confirmButton = { TextButton(onClick = { studio.clearHistory(); confirm = false }) { Text("Apagar") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
                 )
+
+                Heading("Aplicativo")
+                Text("Versão instalada: ${BuildConfig.VERSION_NAME}")
+                if (s.update != null) {
+                    Text("A versão ${s.update} já está disponível. Instale por cima desta, sem desinstalar: o link e os ajustes continuam os mesmos.", color = Muted, fontSize = 13.sp)
+                    FilledTonalButton(onClick = ::openDownload, shape = RoundedCornerShape(8.dp)) { Text("Atualizar para a ${s.update}") }
+                }
 
                 Heading("Diagnóstico")
                 Text("Lista os formatos da câmera e os últimos erros. Não inclui a chave nem o link.", color = Muted, fontSize = 13.sp)

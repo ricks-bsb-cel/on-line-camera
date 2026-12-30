@@ -19,8 +19,8 @@ android {
         applicationId = "br.onlinecamera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.10"
+        versionCode = 11
+        versionName = "0.11"
         // Fora do repositório: qual servidor usar e o código que permite cadastrar o celular nele.
         buildConfigField("String", "SERVER_URL", "\"${signing.getProperty("serverUrl", "")}\"")
         buildConfigField("String", "INSTALL_CODE", "\"${signing.getProperty("installCode", "")}\"")

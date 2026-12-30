@@ -18,7 +18,7 @@ interface Conn {
   sfu?: { sessionId: string; mids: string[] };
   /** Só no transmissor: aceita ordens, e se o dono deixa ligar a transmissão ou o som de longe agora. */
   remote?: { start: boolean; thumb?: boolean; sound?: boolean; canSound?: boolean };
-  battery?: { level: number; charging: boolean };
+  battery?: Battery;
 }
 
 export const CLOSE = { INVALID: 4001, FULL: 4002, REVOKED: 4003, KICKED: 4004 } as const;
@@ -28,6 +28,9 @@ const OWNER_GRACE_MS = 30_000;
 const MAX_CHAT = 500;
 const CHAT_INTERVAL_MS = 400;
 const THUMB_WAIT_MS = 6_000;
+/** Bloqueado, o celular só tenta entrar de tempos em tempos; grava a bateria no máximo uma vez por minuto. */
+const KNOCK_SAVE_MS = 55_000;
+const KNOCK_FRESH_MS = 5 * 60_000;
 const HEART_INTERVAL_MS = 150;
 /** O plano gratuito do Workers permite 50 chamadas externas por vez. */
 const MAX_PUSH = 40;
@@ -44,6 +47,13 @@ export function clean(text: unknown, max: number): string {
   if (typeof text !== "string") return "";
   const safe = text.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim();
   return Array.from(safe).slice(0, max).join("");
+}
+
+type Battery = { level: number; charging: boolean };
+
+function readBattery(level: unknown, charging: unknown): Battery | null {
+  const n = Math.round(Number(level));
+  return n >= 0 && n <= 100 ? { level: n, charging: charging === true } : null;
 }
 
 /** Aceita só uma imagem JPEG de verdade. */
@@ -131,8 +141,9 @@ export class Room extends DurableObject<Env> {
       token: await this.ctx.storage.get<string>("token"),
       // A conexão mais nova é a que vale, se uma antiga ainda não caiu.
       remote: this.sockets("owner").findLast((o) => o.conn.remote)?.conn.remote ?? null,
-      battery: this.phone().battery,
+      battery: this.phone().battery ?? (await this.knockBattery()),
       chat: await this.chatOn(),
+      app: (await this.ctx.storage.get<string>("app")) ?? null,
     };
   }
 
@@ -143,6 +154,26 @@ export class Room extends DurableObject<Env> {
       battery: owners.findLast((o) => o.conn.battery)?.conn.battery ?? null,
       sound: owners.findLast((o) => o.conn.remote)?.conn.remote?.sound ?? null,
     };
+  }
+
+  /** Última bateria informada por um celular bloqueado, se for recente. */
+  private async knockBattery(): Promise<Battery | null> {
+    const last = await this.ctx.storage.get<Battery & { at: number }>("knock");
+    return last && Date.now() - last.at < KNOCK_FRESH_MS ? { level: last.level, charging: last.charging } : null;
+  }
+
+  /** Fica guardada: com o celular desligado, o painel mostra a última versão vista. */
+  private async noteApp(version: string | null) {
+    if (!version || !/^\d+(\.\d+){1,3}$/.test(version) || version.length > 20) return;
+    if ((await this.ctx.storage.get("app")) !== version) await this.ctx.storage.put("app", version);
+  }
+
+  private async knock(header: string | null) {
+    const now = header ? readBattery(header.replace("+", ""), header.endsWith("+")) : null;
+    if (!now) return;
+    const last = await this.ctx.storage.get<Battery & { at: number }>("knock");
+    if (last && Date.now() - last.at < KNOCK_SAVE_MS) return;
+    await this.ctx.storage.put("knock", { ...now, at: Date.now() });
   }
 
   private async chatOn(): Promise<boolean> {
@@ -194,7 +225,7 @@ export class Room extends DurableObject<Env> {
 
   /** Bloqueada: encerra a transmissão, derruba todos e recusa novas entradas. O link é guardado. */
   async setBlocked(on: boolean) {
-    if (!on) return void (await this.ctx.storage.delete("blocked"));
+    if (!on) return void (await this.ctx.storage.delete(["blocked", "knock"]));
     await this.ctx.storage.put("blocked", true);
     await this.shut("Câmera bloqueada");
   }
@@ -285,7 +316,11 @@ export class Room extends DurableObject<Env> {
         if (req.headers.get("X-Room") && !(await this.ctx.storage.get("name"))) {
           return json({ error: "Celular não cadastrado" }, 401);
         }
-        if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
+        if (await this.isBlocked()) {
+          await this.knock(req.headers.get("X-Battery"));
+          await this.noteApp(req.headers.get("X-App"));
+          return json({ error: BLOCKED }, 403);
+        }
       }
       switch (`${req.method} ${url.pathname}`) {
         case "GET /api/watch":
@@ -364,6 +399,7 @@ export class Room extends DurableObject<Env> {
     const sleeping = await this.sleeping();
     const chat = await this.chatOn();
     await this.ctx.storage.put("origin", url.origin);
+    await this.noteApp(req.headers.get("X-App"));
     await this.ctx.storage.deleteAlarm();
     // Conferido de novo: o bloqueio pode ter chegado durante as consultas acima.
     if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
@@ -498,9 +534,9 @@ export class Room extends DurableObject<Env> {
       return this.broadcast("viewer", { type: "phone", ...this.phone() });
     }
     if (conn.role === "owner" && msg?.type === "battery") {
-      const level = Math.round(Number(msg.level));
-      if (!(level >= 0 && level <= 100)) return;
-      ws.serializeAttachment({ ...conn, battery: { level, charging: msg.charging === true } } satisfies Conn);
+      const battery = readBattery(msg.level, msg.charging);
+      if (!battery) return;
+      ws.serializeAttachment({ ...conn, battery } satisfies Conn);
       return this.broadcast("viewer", { type: "phone", ...this.phone() });
     }
     if (conn.role === "owner" && msg?.type === "thumb") return this.thumb?.done(decodeJpeg(msg.jpeg));

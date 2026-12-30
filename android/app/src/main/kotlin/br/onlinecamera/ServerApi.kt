@@ -14,6 +14,17 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** Verdadeiro se `other` é mais nova que `mine`. Compara número por número: 0.10 vem depois de 0.9. */
+fun isNewer(other: String, mine: String): Boolean {
+    val a = other.split(".").map { it.toIntOrNull() ?: return false }
+    val b = mine.split(".").map { it.toIntOrNull() ?: return false }
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val d = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
+        if (d != 0) return d > 0
+    }
+    return false
+}
+
 class ServerException(val status: Int, message: String) : IOException(message)
 
 /** Conversa com o servidor no Cloudflare. */
@@ -28,6 +39,15 @@ class ServerApi(private val prefs: Prefs) {
     private fun request(path: String) = Request.Builder()
         .url("${prefs.server}/api/owner/$path")
         .header("Authorization", "Bearer ${prefs.key}")
+        .header("X-App", BuildConfig.VERSION_NAME)
+
+    /** Versão do app publicada para download, ou nulo se não houver. */
+    suspend fun latest(): String? = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url("${prefs.server}/api/app").build()).execute().use { res ->
+            val m = JSONObject(res.body!!.string())
+            if (m.optBoolean("ready")) m.optString("version").ifEmpty { null } else null
+        }
+    }
 
     suspend fun post(path: String, body: JSONObject = JSONObject()): JSONObject = withContext(Dispatchers.IO) {
         val req = request(path).post(body.toString().toRequestBody("application/json".toMediaType())).build()
@@ -43,8 +63,9 @@ class ServerApi(private val prefs: Prefs) {
         return res.getString("sessionId") to res.getString("sdp")
     }
 
-    fun open(onMessage: (JSONObject) -> Unit, onClosed: (ServerException?) -> Unit): WebSocket =
-        http.newWebSocket(request("ws").build(), object : WebSocketListener() {
+    /** A bateria vai já no pedido: bloqueado, o celular não chega a entrar, mas o painel fica sabendo. */
+    fun open(battery: Pair<Int, Boolean>?, onMessage: (JSONObject) -> Unit, onClosed: (ServerException?) -> Unit): WebSocket =
+        http.newWebSocket(request("ws").apply { battery?.let { (level, plugged) -> header("X-Battery", if (plugged) "$level+" else "$level") } }.build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text != "pong") runCatching { JSONObject(text) }.onSuccess(onMessage)
             }

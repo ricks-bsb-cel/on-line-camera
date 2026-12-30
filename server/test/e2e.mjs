@@ -90,7 +90,7 @@ try {
 
   // --- Transmissor ---
   const inbox = [];
-  const owner = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: AUTH });
+  const owner = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: { ...AUTH, "X-App": "9.9" } });
   owner.on("message", (d) => inbox.push(JSON.parse(d)));
   const last = (type) => inbox.findLast((m) => m.type === type);
   const hello = await until("hello do transmissor", () => last("hello"));
@@ -251,7 +251,7 @@ try {
   assert.equal(await register(KEY2, { name: "Quintal da Lu", code: CODE }), 200, "repetir troca o nome");
   assert.equal(await register("terceira-chave-de-teste-01", { name: "Outra", code: CODE }), 403, "limite de celulares");
   assert.equal(await register(KEY, { name: "Sala" }), 200, "o celular original não precisa do código");
-  const owner2 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });
+  const owner2 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: { ...auth2, "X-App": "0.10" } });
   owner2.on("message", (d) => inbox2.push(JSON.parse(d)));
   const hello2 = await until("hello do segundo aparelho", () => inbox2.find((m) => m.type === "hello"));
   assert.match(hello2.link, /\/v\/[\w-]{30}$/);
@@ -304,7 +304,7 @@ try {
   owner2.send(JSON.stringify({ type: "battery", level: 900 }));
   await says("Sala", "Ao vivo"); await until("1 esperando", () => row("Quintal da Lu").getByTitle("1 pessoa esperando").count());
   await says("Sala", "82%"); await says("Quintal da Lu", "14%");
-  await until("miniatura", () => admin.evaluate(() => document.querySelector("#live .pic").naturalWidth > 0));
+  await until("miniatura", () => admin.evaluate(() => document.querySelector(".live .pic").naturalWidth > 0));
   assert.equal((await fetch(`${BASE}/api/admin/thumb?id=`)).status, 401);
   const [tv] = await Promise.all([admin.waitForEvent("popup"), row("Sala").getByText("Assistir").click()]);
   tv.on("pageerror", (e) => errors.push(String(e)));
@@ -370,12 +370,16 @@ try {
   await until("ninguém assistindo", () => people().length === 0);
   const warned = pushed.length;
   const sleep9 = () => fetch(`${BASE}/api/owner/sleep`, { method: "POST", headers: AUTH }).then((r) => r.status);
+  const places = () => admin.locator("#cameras .name").allTextContents();
+  const onAir = await places();
   assert.equal(await sleep9(), 200);
   await until("lua no cartão", async () => {
     await admin.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     return row("Sala").getByRole("img", { name: "Pronta, liga quando alguém entrar" }).count();
   });
   assert.equal(await row("Sala").getByLabel("Ligar a câmera e assistir Sala").count(), 1);
+  assert.deepEqual(onAir, ["Quintal da Lu", "Sala"], "ordem alfabética");
+  assert.deepEqual(await places(), onAir, "sair do ar não muda a câmera de lugar");
   assert.equal(await row("Sala").getByLabel("Parar a transmissão de Sala").count(), 1);
   if (SHOTS) {
     await admin.setViewportSize({ width: 390, height: 780 }); await admin.screenshot({ path: pathJoin(SHOTS, "admin-hiberna.png") });
@@ -428,7 +432,18 @@ try {
     await row(name).getByLabel(`Mais opções de ${name}`).click();
     if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-mais.png") });
     await admin.click(option);
+    if (option !== "#more-block") return;
+    // A janela fica aberta e mostra o resultado na própria câmera.
+    await until("bloqueio à vista", async () => (await admin.textContent("#more-block")) === "Desbloquear câmera" && (await admin.textContent("#more-facts")).includes("Bloqueada"));
+    if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-bloqueada.png") });
+    await admin.click("#more-close");
   };
+  // Bloquear e desbloquear pela janela, sem trocar de lugar.
+  const before = await places();
+  await more("Quintal da Lu", "#more-block"); assert.deepEqual(await places(), before, "a ordem não muda");
+  await row("Quintal da Lu").getByLabel("Mais opções de Quintal da Lu").click(); await admin.click("#more-block");
+  await until("desbloqueada pela janela", async () => (await admin.textContent("#more-block")) === "Bloquear câmera");
+  await admin.click("#more-close"); assert.deepEqual(await places(), before);
   await more("Quintal da Lu", "#more-block");
   await says("Quintal da Lu", "Bloqueada");
   await gate(outro, "Este link não vale mais");
@@ -437,6 +452,14 @@ try {
   assert.equal(await register(KEY2, { name: "Quintal da Lu", code: CODE }), 403, "recadastrar não contorna");
   assert.equal(last("live").live, true, "a outra câmera segue no ar");
   if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin2.png") });
+  assert.equal(await row("Quintal da Lu").locator(".battery").isVisible(), false);
+  // Bloqueado, o celular continua tentando entrar e informa a bateria no próprio pedido.
+  const refusedWs = await new Promise((r) => {
+    const w = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: { ...auth2, "X-Battery": "57+", "X-App": "0.9" } });
+    w.once("unexpected-response", (_, res) => { r(res.statusCode); w.terminate(); }); w.on("error", () => {});
+  });
+  assert.equal(refusedWs, 403);
+  await says("Quintal da Lu", "57%"); await says("Quintal da Lu", "App 0.9, desatualizado"); await says("Quintal da Lu", "Bloqueada");
   await row("Quintal da Lu").getByText("Desbloquear").click();
   await says("Quintal da Lu", "Desligada");
   const owner3 = new WebSocket(`${BASE.replace("http", "ws")}/api/owner/ws`, { headers: auth2 });

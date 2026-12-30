@@ -70,6 +70,15 @@ function state(c) {
   return `${c.remote?.start ? "Em espera" : "App aberto"}${waiting}`;
 }
 
+let latest = null;
+/** 0.10 vem depois de 0.9: compara número por número. */
+function outdated(c) {
+  if (!c.app || !latest) return false;
+  const a = c.app.split(".").map(Number), b = latest.split(".").map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  return false;
+}
+
 const tiles = new Map();
 /** Câmeras com ordem de ligar ou parar em andamento, e até quando esperar. */
 const pending = new Map();
@@ -80,14 +89,15 @@ function tileFor(c) {
   const li = el("li", "tile"), pic = el("img", "pic"), none = el("p", "none");
   const top = el("div", "line"), bottom = el("div", "line"), tag = el("div", "tag"), battery = el("div", "battery"), corner = el("div", "corner");
   const invite = button("invite", icon.send, "", "Convidar", () => openInvite(c.id));
-  const name = el("strong", "name"), tools = el("div", "tools");
+  const ident = el("div", "ident"), name = el("strong", "name"), app = el("small", "app"), tools = el("div", "tools");
   pic.alt = "";
   pic.hidden = true;
   corner.append(battery, invite);
   top.append(tag, corner);
-  bottom.append(name, tools);
+  ident.append(name, app);
+  bottom.append(ident, tools);
   li.append(pic, none, top, bottom);
-  t = { li, pic, none, tag, battery, invite, name, tools, drawn: "" };
+  t = { li, pic, none, tag, battery, invite, name, app, tools, drawn: "" };
   tiles.set(c.id, t);
   return t;
 }
@@ -98,12 +108,15 @@ function paint(c) {
   if (wait && (wait.on === c.live || Date.now() > wait.until)) pending.delete(c.id);
   const busyWith = pending.get(c.id);
   // Só redesenha o que mudou, para não tirar o foco nem piscar a imagem.
-  const now = JSON.stringify([c, busyWith?.on]);
+  const now = JSON.stringify([c, busyWith?.on, latest]);
   if (now === t.drawn) return t;
   t.drawn = now;
   t.camera = c;
   t.li.className = `tile ${c.live ? "live" : c.blocked || !c.online ? "quiet" : ""}`;
   t.name.textContent = nameOf(c);
+  t.app.hidden = !c.app;
+  t.app.textContent = `App ${c.app}${outdated(c) ? ", desatualizado" : ""}`;
+  t.app.classList.toggle("old", outdated(c));
   const resting = c.sleeping && c.online && !c.live && !c.blocked;
   t.tag.classList.toggle("moon", resting);
   t.tag.title = resting ? state(c) : "";
@@ -194,15 +207,15 @@ function place(list, cameras) {
   if (items.length !== list.children.length || items.some((li, i) => list.children[i] !== li)) list.replaceChildren(...items);
 }
 
-function draw({ cameras, paused, used, max }) {
+function draw({ cameras, paused, used, max, latest: newest }) {
+  latest = newest;
   for (const c of cameras) c.thumb = !!(c.live && c.remote?.thumb);
-  const rank = (c) => (c.sleeping && c.online ? -1 : c.blocked ? 3 : !c.online ? 2 : c.remote?.start ? 0 : 1);
-  const live = cameras.filter((c) => c.live).sort((a, b) => b.main - a.main || a.at - b.at);
-  const rest = cameras.filter((c) => !c.live).sort((a, b) => rank(a) - rank(b) || a.at - b.at);
+  // Ordem fixa: se o cartão mudasse de lugar com o estado, outra câmera pareceria ser a que foi tocada.
+  cameras.sort((a, b) => nameOf(a).localeCompare(nameOf(b), "pt-BR", { sensitivity: "base", numeric: true }) || a.at - b.at);
+  const live = cameras.filter((c) => c.live);
   const ids = new Set(cameras.map((c) => c.id));
   for (const id of tiles.keys()) if (!ids.has(id)) tiles.delete(id);
-  place($("live"), live);
-  place($("rest"), rest);
+  place($("grid"), cameras);
   $("title").textContent = !live.length ? "Nenhuma câmera ao vivo" : live.length === 1 ? "1 câmera ao vivo" : `${live.length} câmeras ao vivo`;
   document.title = live.length ? `${live.length} ao vivo, câmeras` : "Câmeras, administração";
   $("open").checked = !paused;
@@ -286,6 +299,7 @@ function fillMore() {
   const facts = [
     ["Estado", c.live ? `Ao vivo, ${c.viewers ? `${people(c.viewers)} assistindo` : "ninguém assistindo"}` : state(c)],
     ["Bateria", c.battery ? `${c.battery.level}%${c.battery.charging ? ", na tomada" : ""}` : "Sem informação"],
+    ["Versão do app", !c.app ? "Anterior à 0.11, sem informação" : outdated(c) ? `${c.app}, já existe a ${latest}` : c.app === latest ? `${c.app}, a mais nova` : c.app],
     ["Ligar de longe", !c.online ? "Sem informação" : c.remote?.start ? "Autorizado" : "Não autorizado pelo dono"],
     ["Cadastro", c.main ? "Seu celular original" : new Date(c.at).toLocaleDateString("pt-BR")],
   ];
@@ -299,7 +313,11 @@ function fillMore() {
     : !hasSound(c) ? "Para controlar o som, atualize o app deste celular."
     : "O dono desligou o som e não autorizou o controle de longe.";
   const removable = !c.main && !c.online && !c.live;
-  $("more-block").hidden = $("more-block-text").hidden = c.blocked;
+  $("more-block").textContent = c.blocked ? "Desbloquear câmera" : "Bloquear câmera";
+  $("more-block").classList.toggle("danger", !c.blocked);
+  $("more-block-text").textContent = c.blocked
+    ? "O mesmo link volta a funcionar. Se o app estiver aberto naquele celular, ele se reconecta sozinho em até 20 segundos."
+    : "Impede este celular de transmitir. Quem assiste é desconectado e o link para de funcionar até você desbloquear. Para só interromper o vídeo, use Parar.";
   $("more-remove-text").textContent = c.blocked
     ? "O cartão e o link deixam de existir. O bloqueio também: se o app for aberto de novo naquele celular, ele pode se cadastrar com um link novo."
     : "O link deixa de existir e a vaga fica livre. Se o app for aberto de novo, a câmera volta com um link novo.";
@@ -310,7 +328,7 @@ async function choose(path, body) {
   $("more").close();
   await act(path, body);
 }
-$("more-block").addEventListener("click", () => choose("block", { id: chosen, on: true }));
+$("more-block").addEventListener("click", () => act("block", { id: chosen, on: !tiles.get(chosen)?.camera.blocked }));
 $("more-remove").addEventListener("click", () => choose("remove", { id: chosen }));
 $("more-sound").addEventListener("change", (e) => sound(chosen, e.target.checked));
 $("more-chat").addEventListener("change", (e) => act("chat", { id: chosen, on: e.target.checked }));
