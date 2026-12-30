@@ -45,6 +45,8 @@ data class UiState(
     /** Quantos navegadores recebem o aviso de início. */
     val alerts: Int = 0,
     val hearts: Int = 0,
+    /** Falso quando o administrador desliga o chat. */
+    val chatOn: Boolean = true,
     val remote: Boolean = false,
     val restPhone: Boolean = true,
     val restUsb: Boolean = false,
@@ -215,7 +217,21 @@ class Studio(private val context: Context) {
     /** Conta ao servidor se o administrador pode ligar a transmissão agora. */
     private fun tellRemote() {
         val ready = prefs.remote && granted(Manifest.permission.CAMERA) && (onScreen || LiveService.active)
-        if (ui.value.online) socket?.send(JSONObject().put("type", "remote").put("start", ready).put("thumb", true).toString())
+        val mic = granted(Manifest.permission.RECORD_AUDIO)
+        if (ui.value.online) socket?.send(
+            JSONObject().put("type", "remote").put("start", ready).put("thumb", true)
+                .put("sound", mic && !prefs.muted).put("canSound", mic && maySound()).toString(),
+        )
+    }
+
+    /** Cortar o som é sempre permitido; abrir, só com a autorização do dono ou para desfazer o próprio corte. */
+    private fun maySound() = !prefs.muted || prefs.remote || prefs.mutedByAdmin
+
+    private fun onSound(on: Boolean) {
+        if (on == !prefs.muted || (on && !maySound())) return tellRemote()
+        setMuted(!on, byAdmin = true)
+        record(Kind.INFO, "O administrador ${if (on) "ligou" else "desligou"} o som")
+        if (on && !onScreen && ui.value.live != Live.OFF && ui.value.live != Live.SLEEPING) LiveService.warnLive(context, "O administrador ligou o som.")
     }
 
     private var battery: Pair<Int, Boolean>? = null
@@ -304,6 +320,7 @@ class Studio(private val context: Context) {
 
     /** Liberado no meio da transmissão, o microfone só entra refazendo a conexão. */
     fun onMicrophonePermission() {
+        tellRemote()
         if (ui.value.live != Live.OFF) restart.update { it + 1 }
     }
 
@@ -418,7 +435,7 @@ class Studio(private val context: Context) {
             "hello" -> {
                 socketDelay = 1000
                 iceServers = m.optJSONArray("iceServers") ?: JSONArray()
-                ui.update { it.copy(online = true, serverError = null, link = m.getString("link")) }
+                ui.update { it.copy(online = true, serverError = null, link = m.getString("link"), chatOn = m.optBoolean("chat", true)) }
                 tellRemote()
                 tellBattery()
                 // O app foi fechado no meio de uma transmissão: encerra a que ficou pendurada.
@@ -441,6 +458,8 @@ class Studio(private val context: Context) {
             }
             "heart" -> if (onAirSince > 0) ui.update { it.copy(hearts = it.hearts + 1) }
             "snap" -> onSnap()
+            "sound" -> onSound(m.optBoolean("on"))
+            "chat_on" -> ui.update { it.copy(chatOn = m.optBoolean("on", true)) }
             "command" -> onCommand(m.optBoolean("live"))
             "notice" -> notice(m.getString("text"))
         }
@@ -504,10 +523,12 @@ class Studio(private val context: Context) {
     }
 
     /** Vale antes e durante a transmissão, e fica lembrado para a próxima. */
-    fun setMuted(muted: Boolean) {
+    fun setMuted(muted: Boolean, byAdmin: Boolean = false) {
         prefs.muted = muted
+        prefs.mutedByAdmin = muted && byAdmin
         publisher.setMuted(muted)
         ui.update { it.copy(muted = muted) }
+        tellRemote()
     }
 
     /** Mantém a transmissão no ar até ser cancelada, refazendo a conexão quando ela cai. */

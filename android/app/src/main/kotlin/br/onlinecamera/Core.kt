@@ -82,6 +82,10 @@ class Prefs(context: Context) {
         set(v) = p.edit().putString("name", v.trim()).apply()
 
     /** O dono deste celular autoriza o administrador a ligar a transmissão de longe. */
+    /** O som foi cortado pelo administrador, que então também pode devolvê-lo. */
+    var mutedByAdmin: Boolean
+        get() = p.getBoolean("mutedByAdmin", false)
+        set(v) = p.edit().putBoolean("mutedByAdmin", v).apply()
     var remote: Boolean
         get() = p.getBoolean("remote", false)
         set(v) = p.edit().putBoolean("remote", v).apply()

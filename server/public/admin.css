@@ -41,11 +41,6 @@ body:has(.panel:not([hidden])) { background: #170b10; }
 .live .invite { background: rgb(60 42 49 / .82); }
 .invite svg { width: 21px; height: 21px; }
 [hidden] { display: none !important; }
-.battery { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
-.battery i { width: 25px; height: 13px; padding: 1.5px; border: 1.5px solid currentColor; border-radius: 4px; }
-.battery b { display: block; height: 100%; min-width: 2px; background: currentColor; border-radius: 1px; }
-.battery svg { width: 9px; height: 13px; fill: currentColor; stroke: none; }
-.battery.low { color: #ffb36b; }
 .tile.quiet .name, .tile.quiet .tag { color: #dcc6cc; }
 .tools { display: flex; gap: 6px; flex: none; }
 .tools > * { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; padding: 0 11px; background: rgb(255 255 255 / .17); color: #fff; text-decoration: none; }
@@ -53,6 +48,9 @@ body:has(.panel:not([hidden])) { background: #170b10; }
 .tools > .watch { background: #fff; color: #170b10; padding: 0 17px 0 11px; }
 .tools > .watch[aria-label] { padding: 0 11px; }
 .tools svg { width: 21px; height: 21px; }
+.live .line:last-child { flex-wrap: wrap; }
+.live .line:last-child .name { flex: 1 1 150px; }
+.tools > .off, .live .tools > .off { background: #fff; color: #170b10; }
 .tools button:disabled { opacity: .7; }
 .panel :is(button, a):hover { filter: brightness(1.12); }
 
@@ -67,6 +65,10 @@ dialog button { width: 100%; min-height: 50px; background: rgb(255 255 255 / .13
 dialog .main { background: #fff; color: #170b10; }
 dialog button + button { margin-top: 10px; }
 dialog input { width: 100%; min-height: 48px; margin: 0 0 14px; padding: 0 14px; border: 0; border-radius: 12px; background: #170b10; color: #fff; font: inherit; text-overflow: ellipsis; }
+dialog .join { justify-content: space-between; margin: 0 4px 6px; color: #fff; font-weight: 600; }
+dialog .join input { width: 48px; min-height: 0; margin: 0; padding: 0; border-radius: 99px; background: rgb(255 255 255 / .22); }
+dialog .join input:checked { background: var(--live); }
+dialog .join input:disabled { opacity: .45; cursor: default; }
 dialog .danger { background: var(--live); color: var(--on-live); }
 dialog .close { background: none; }
 

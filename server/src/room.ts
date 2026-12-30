@@ -16,8 +16,8 @@ interface Conn {
   token: string;
   lastChat: number;
   sfu?: { sessionId: string; mids: string[] };
-  /** Só no transmissor: aceita ordens, e se o dono deixa ligar a transmissão de longe agora. */
-  remote?: { start: boolean; thumb?: boolean };
+  /** Só no transmissor: aceita ordens, e se o dono deixa ligar a transmissão ou o som de longe agora. */
+  remote?: { start: boolean; thumb?: boolean; sound?: boolean; canSound?: boolean };
   battery?: { level: number; charging: boolean };
 }
 
@@ -131,8 +131,36 @@ export class Room extends DurableObject<Env> {
       token: await this.ctx.storage.get<string>("token"),
       // A conexão mais nova é a que vale, se uma antiga ainda não caiu.
       remote: this.sockets("owner").findLast((o) => o.conn.remote)?.conn.remote ?? null,
-      battery: this.sockets("owner").findLast((o) => o.conn.battery)?.conn.battery ?? null,
+      battery: this.phone().battery,
+      chat: await this.chatOn(),
     };
+  }
+
+  /** O que quem assiste pode saber do celular. App antigo não informa o som. */
+  private phone() {
+    const owners = this.sockets("owner");
+    return {
+      battery: owners.findLast((o) => o.conn.battery)?.conn.battery ?? null,
+      sound: owners.findLast((o) => o.conn.remote)?.conn.remote?.sound ?? null,
+    };
+  }
+
+  private async chatOn(): Promise<boolean> {
+    return !(await this.ctx.storage.get("chatOff"));
+  }
+
+  async setChat(on: boolean) {
+    if (on) await this.ctx.storage.delete("chatOff");
+    else await this.ctx.storage.put("chatOff", true);
+    this.broadcast("viewer", { type: "chat_on", on });
+    this.broadcast("owner", { type: "chat_on", on });
+  }
+
+  /** Pede ao celular para abrir ou cortar o som; falso se ele não aceita. A decisão final é do app. */
+  sound(on: boolean): boolean {
+    const hit = this.sockets("owner").filter(({ conn: { remote } }) => remote?.sound !== undefined && (!on || remote.canSound));
+    for (const { ws } of hit) this.send(ws, { type: "sound", on });
+    return hit.length > 0;
   }
 
   private thumb?: { promise: Promise<Uint8Array | null>; done: (jpeg: Uint8Array | null) => void };
@@ -313,6 +341,7 @@ export class Room extends DurableObject<Env> {
     const iceServers = await this.iceServers();
     const live = await this.live();
     const sleeping = await this.sleeping();
+    const chat = await this.chatOn();
     const pushKey = (await this.vapid()).publicKey;
     const token = await this.token();
     // Daqui até accept() não há await: uma revogação simultânea não escapa.
@@ -322,7 +351,7 @@ export class Room extends DurableObject<Env> {
     }
     const id = crypto.randomUUID();
     const { res, ws } = this.accept({ role: "viewer", id, name, token, lastChat: 0 });
-    this.send(ws, { type: "hello", id, live: !!live, sleeping, iceServers, pushKey, camera });
+    this.send(ws, { type: "hello", id, live: !!live, sleeping, iceServers, pushKey, camera, chat, ...this.phone() });
     await this.presence();
     return res;
   }
@@ -333,12 +362,13 @@ export class Room extends DurableObject<Env> {
     const token = await this.token();
     const live = await this.live();
     const sleeping = await this.sleeping();
+    const chat = await this.chatOn();
     await this.ctx.storage.put("origin", url.origin);
     await this.ctx.storage.deleteAlarm();
     // Conferido de novo: o bloqueio pode ter chegado durante as consultas acima.
     if (await this.isBlocked()) return json({ error: BLOCKED }, 403);
     const { res, ws } = this.accept({ role: "owner", id: "owner", name: "Transmissor", token: "", lastChat: 0 });
-    this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, sleeping, iceServers });
+    this.send(ws, { type: "hello", link: this.linkBase(req, url)(token), live: !!live, sleeping, iceServers, chat });
     await this.presence();
     return res;
   }
@@ -463,12 +493,15 @@ export class Room extends DurableObject<Env> {
     if (msg?.type === "chat") return this.chat(ws, conn, msg.text);
     if (msg?.type === "heart") return this.heart(ws, conn);
     if (conn.role === "owner" && msg?.type === "remote") {
-      return ws.serializeAttachment({ ...conn, remote: { start: msg.start === true, thumb: msg.thumb === true } } satisfies Conn);
+      const sound = typeof msg.sound === "boolean" ? { sound: msg.sound, canSound: msg.canSound === true } : {};
+      ws.serializeAttachment({ ...conn, remote: { start: msg.start === true, thumb: msg.thumb === true, ...sound } } satisfies Conn);
+      return this.broadcast("viewer", { type: "phone", ...this.phone() });
     }
     if (conn.role === "owner" && msg?.type === "battery") {
       const level = Math.round(Number(msg.level));
       if (!(level >= 0 && level <= 100)) return;
-      return ws.serializeAttachment({ ...conn, battery: { level, charging: msg.charging === true } } satisfies Conn);
+      ws.serializeAttachment({ ...conn, battery: { level, charging: msg.charging === true } } satisfies Conn);
+      return this.broadcast("viewer", { type: "phone", ...this.phone() });
     }
     if (conn.role === "owner" && msg?.type === "thumb") return this.thumb?.done(decodeJpeg(msg.jpeg));
     if (conn.role !== "viewer") return;
@@ -477,10 +510,11 @@ export class Room extends DurableObject<Env> {
     if (msg?.type === "answer") return this.answer(ws, conn, msg);
   }
 
-  private chat(ws: WebSocket, conn: Conn, rawText: unknown) {
+  private async chat(ws: WebSocket, conn: Conn, rawText: unknown) {
     const text = clean(rawText, MAX_CHAT);
     const now = Date.now();
     if (!text) return;
+    if (!(await this.chatOn())) return this.send(ws, { type: "notice", text: "O administrador desligou o chat." });
     if (now - conn.lastChat < CHAT_INTERVAL_MS) {
       this.send(ws, { type: "notice", text: "Devagar: espere um instante para enviar outra mensagem." });
       return;
@@ -549,7 +583,11 @@ export class Room extends DurableObject<Env> {
     if (conn.role === "viewer") {
       await this.presence();
       await this.stopMedia(conn);
-    } else if (!this.sockets("owner").length && ((await this.live()) || (await this.sleeping()))) {
+      return;
+    }
+    // Sem o celular, a bateria mostrada ficaria velha.
+    this.broadcast("viewer", { type: "phone", ...this.phone() });
+    if (!this.sockets("owner").length && ((await this.live()) || (await this.sleeping()))) {
       await this.ctx.storage.setAlarm(Date.now() + OWNER_GRACE_MS);
     }
   }

@@ -4,7 +4,7 @@ const video = $("video");
 
 let ws, pc, iceServers = [];
 let name = "", myId = "", pushKey = "", camera = "";
-let live = false, ended = false;
+let live = false, ended = false, chatOn = true;
 let round = 0;            // identifica a assinatura atual; respostas antigas são ignoradas
 let wsDelay = 1000, subDelay = 2000, subTimer, wsTimer, pongAt = 0;
 
@@ -31,7 +31,7 @@ function cover(title, text = "") {
 }
 
 const waking = () => cover("Abrindo a câmera", "Ela estava descansando. Leva alguns segundos.");
-const waiting = () => cover("Aguardando a transmissão", "O vídeo aparece aqui assim que ela começar. Enquanto isso, dá para conversar.");
+const waiting = () => cover("Aguardando a transmissão", `O vídeo aparece aqui assim que ela começar.${chatOn ? " Enquanto isso, dá para conversar." : ""}`);
 
 function showCamera(title) {
   camera = title || "";
@@ -39,6 +39,26 @@ function showCamera(title) {
   $("camera").textContent = camera;
   $("camera").hidden = !camera;
   if (camera && !ended && !$("join-fields").hidden) $("gate-title").textContent = camera;
+}
+
+function showPhone({ battery, sound }) {
+  $("battery").hidden = !battery;
+  if (battery) {
+    const { level, charging } = battery;
+    $("battery").classList.toggle("low", level < 20 && !charging);
+    $("battery").setAttribute("aria-label", `Bateria da câmera em ${level}%${charging ? ", na tomada" : ""}`);
+    $("battery-fill").style.width = `${level}%`;
+    $("battery-n").textContent = `${level}%`;
+    $("battery-bolt").style.display = charging ? "" : "none";
+  }
+  $("silent").hidden = sound !== false;
+}
+
+function showChat(on) {
+  chatOn = on !== false;
+  $("room").classList.toggle("no-chat", !chatOn);
+  $("chat-off").hidden = chatOn;
+  if (chatOn) $("messages").scrollTop = $("messages").scrollHeight;
 }
 
 /** A mesma pessoa mantém a mesma cor. */
@@ -259,6 +279,8 @@ function connect() {
         myId = msg.id;
         iceServers = msg.iceServers;
         live = msg.live;
+        showChat(msg.chat);
+        showPhone(msg);
         live ? subscribe() : (dropPeer(), msg.sleeping ? waking() : waiting());
         pushKey = msg.pushKey;
         showCamera(msg.camera);
@@ -282,6 +304,8 @@ function connect() {
       case "sub_error": if (msg.n === round) retrySubscribe(); break;
       case "count": $("count").hidden = false; $("count-n").textContent = msg.count; break;
       case "chat": addLine(msg.owner ? "owner" : color(msg.name), msg.from === myId ? "Você" : msg.name, msg.text); break;
+      case "chat_on": showChat(msg.on); break;
+      case "phone": showPhone(msg); break;
       case "heart": if (msg.from !== myId) heartUp(); break;
       case "notice": addLine("notice", "", msg.text); break;
     }

@@ -212,18 +212,18 @@ class MainActivity : ComponentActivity() {
         var expanded by rememberSaveable { mutableStateOf(false) }
         BackHandler(expanded) { expanded = false }
         if (expanded) {
-            Chat(s.chat, true, { expanded = it }, studio::say, Modifier.fillMaxSize())
+            Chat(s.chat, true, { expanded = it }, s.chatOn, studio::say, Modifier.fillMaxSize())
         } else if (landscape) {
             Row(Modifier.fillMaxSize()) {
                 Preview(s, Modifier.weight(1f).fillMaxHeight())
-                Column(Modifier.width(320.dp).fillMaxHeight()) { controls(); Chat(s.chat, false, { expanded = it }, studio::say, Modifier.weight(1f)) }
+                Column(Modifier.width(320.dp).fillMaxHeight()) { controls(); Chat(s.chat, false, { expanded = it }, s.chatOn, studio::say, Modifier.weight(1f)) }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
                 // Com o celular em pé, a imagem dele também fica em pé e pede mais altura.
                 Preview(s, if (s.phone) Modifier.fillMaxWidth().weight(1.3f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                 controls()
-                Chat(s.chat, false, { expanded = it }, studio::say, Modifier.weight(1f))
+                Chat(s.chat, false, { expanded = it }, s.chatOn, studio::say, Modifier.weight(1f))
             }
         }
         if (people) People(s) { people = false }
@@ -495,13 +495,13 @@ class MainActivity : ComponentActivity() {
                 )
 
                 Heading("Controle de longe")
-                Toggle("Deixar o administrador ligar a transmissão", s.remote, studio::setRemote)
+                Toggle("Deixar o administrador ligar a transmissão e o som", s.remote, studio::setRemote)
                 Text(
                     "O administrador poderá ligar a câmera e o som deste celular quando quiser, mesmo com a tela apagada. Uma notificação fica visível enquanto isso for possível, e outra avisa quando ele ligar. Gasta mais bateria: prefira deixar na tomada.",
                     color = Muted, fontSize = 13.sp,
                 )
                 Text(
-                    "Com ou sem esta opção, o administrador vê a bateria deste celular e, enquanto você transmite, pode assistir e ver miniaturas da imagem.",
+                    "Com ou sem esta opção, o administrador pode desligar o som e o chat e, enquanto você transmite, assistir e ver miniaturas da imagem. Ele e quem assiste veem a bateria deste celular.",
                     color = Muted, fontSize = 13.sp,
                 )
 

@@ -311,6 +311,61 @@ try {
   await playing(tv);
   await until("administrador visível para quem transmite", () => people().includes("Administrador"));
   await tv.close();
+  // --- Som, chat e bateria ---
+  const rita = await join("Rita", link2, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await playing(rita);
+  await until("bateria na página", async () => (await rita.locator("#battery").getAttribute("aria-label")) === "Bateria da câmera em 82%, na tomada");
+  owner.send(JSON.stringify({ type: "battery", level: 9, charging: false }));
+  await until("bateria acompanha", async () => (await rita.textContent("#battery-n")) === "9%");
+  assert.equal(await row("Sala").getByLabel("Desligar o som de Sala").count(), 0, "app antigo: sem botão de som");
+  const phoneSound = (sound, canSound) => owner.send(JSON.stringify({ type: "remote", start: false, thumb: true, sound, canSound }));
+  owner.on("message", (d) => { const m = JSON.parse(d); if (m.type === "sound") phoneSound(m.on, true); });
+  phoneSound(true, true);
+  const press = async (label) => {
+    await until(label, async () => {
+      await admin.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      return row("Sala").getByLabel(label).count();
+    });
+    await row("Sala").getByLabel(label).click();
+  };
+  await press("Desligar o som de Sala");
+  await until("quem assiste sabe que está sem som", () => rita.isVisible("#silent"));
+  await press("Desligar o chat de Sala");
+  await until("chat some", async () => (await rita.isVisible("#chat-off")) && !(await rita.isVisible("#say")));
+  await until("app sabe do chat", () => last("chat_on")?.on === false);
+  await until("botões marcados", async () => (await row("Sala").locator(".tools .off").count()) === 2);
+  await shot(rita, "sem-chat");
+  if (SHOTS) {
+    await admin.screenshot({ path: pathJoin(SHOTS, "admin-som.png") });
+    await admin.setViewportSize({ width: 390, height: 780 }); await admin.screenshot({ path: pathJoin(SHOTS, "admin-som-cel.png") });
+    await admin.setViewportSize({ width: 1180, height: 760 });
+  }
+  const said = inbox.filter((m) => m.type === "chat").length;
+  owner.send(JSON.stringify({ type: "chat", text: "furando" }));
+  await rita.evaluate(() => { document.querySelector("#text").value = "furando"; document.querySelector("#say").requestSubmit(); });
+  await until("recusa avisada", () => last("notice")?.text.includes("desligou o chat"));
+  await sleep(500);
+  assert.equal(inbox.filter((m) => m.type === "chat").length, said, "com o chat desligado, nada passa");
+  const lia = await join("Lia", link2);
+  await until("quem chega já encontra desligado", () => lia.isVisible("#chat-off"));
+  await lia.close();
+  await row("Sala").getByLabel("Mais opções de Sala").click();
+  assert.equal(await admin.isChecked("#more-chat"), false);
+  if (SHOTS) await admin.screenshot({ path: pathJoin(SHOTS, "admin-som-mais.png") });
+  await admin.click("#more-chat"); await admin.click("#more-sound");
+  await until("som e chat de volta", async () => (await rita.isVisible("#say")) && !(await rita.isVisible("#silent")));
+  await admin.click("#more-close");
+  await rita.fill("#text", "Voltou"); await rita.press("#text", "Enter");
+  await until("chat funciona de novo", () => last("chat").text === "Voltou");
+  await shot(rita, "bateria");
+  phoneSound(false, false);
+  await sleep(300);
+  const askSound = await admin.evaluate(() => fetch("/api/admin/sound", { method: "POST", body: JSON.stringify({ id: "", on: true }) }).then((r) => r.status));
+  assert.equal(askSound, 409, "sem autorização do dono, ninguém abre o som de longe");
+  phoneSound(true, true);
+  await rita.close(); await until("Rita saiu", () => !people().includes("Rita"));
+  owner.send(JSON.stringify({ type: "battery", level: 82, charging: true }));
+  step("som e chat pelo painel; bateria da câmera para quem assiste");
   // --- Hibernação ---
   await until("ninguém assistindo", () => people().length === 0);
   const warned = pushed.length;

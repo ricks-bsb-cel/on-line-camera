@@ -42,7 +42,7 @@ private val NameColors = listOf(0xFFFFA48C, 0xFF8FD3FF, 0xFFFFD66B, 0xFFB9E27D, 
 
 /** Conversa e histórico, no formato de um app de mensagens. */
 @Composable
-fun Chat(chat: List<Entry>, expanded: Boolean, expand: (Boolean) -> Unit, say: (String) -> Boolean, modifier: Modifier) {
+fun Chat(chat: List<Entry>, expanded: Boolean, expand: (Boolean) -> Unit, on: Boolean, say: (String) -> Boolean, modifier: Modifier) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // De baixo para cima, como em apps de mensagem: o mais novo é o item 0.
@@ -86,7 +86,9 @@ fun Chat(chat: List<Entry>, expanded: Boolean, expand: (Boolean) -> Unit, say: (
                 ) { Icon(painterResource(R.drawable.ic_down), "Ir para a última mensagem") }
             }
         }
-        Row(Modifier.padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (!on) Text(
+            "O administrador desligou o chat.", Modifier.fillMaxWidth().padding(20.dp), color = Muted, textAlign = TextAlign.Center,
+        ) else Row(Modifier.padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             OutlinedTextField(
                 text, { text = it.take(500) }, Modifier.weight(1f), maxLines = 4, placeholder = { Text("Mensagem") },
                 shape = RoundedCornerShape(26.dp),

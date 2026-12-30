@@ -71,6 +71,16 @@ export class Registry extends DurableObject<Env> {
       await roomFor(this.env, id).setBlocked(body?.on === true);
       return this.list();
     }
+    if (route === "POST /chat") {
+      await roomFor(this.env, id).setChat(body?.on === true);
+      return this.list();
+    }
+    if (route === "POST /sound") {
+      if (!(await roomFor(this.env, id).sound(body?.on === true))) {
+        return json({ error: "Este celular não aceita esse comando agora." }, 409);
+      }
+      return this.list();
+    }
     if (route === "POST /live") {
       if (!(await roomFor(this.env, id).command(body?.on === true))) {
         return json({ error: "Este celular não aceita esse comando agora." }, 409);

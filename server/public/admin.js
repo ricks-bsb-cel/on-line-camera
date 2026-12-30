@@ -34,6 +34,10 @@ const icon = {
   moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.500 14.200A8.500 8.500 0 0 1 9.800 3.500 8.500 8.500 0 1 0 20.500 14.200z" fill="currentColor" stroke="none"/></svg>',
   eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7.500 7.500 12 3l4.500 4.500M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg>',
+  micOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3M4 21 20 3"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg>',
+  chatOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4zM4 21 20 3"/></svg>',
   bolt: '<svg viewBox="0 0 10 14" aria-hidden="true"><path d="M6 0 0 8h4l-1 6 7-8H6z"/></svg>',
 };
 
@@ -153,11 +157,29 @@ function paint(c) {
   }
   if (c.remote && (c.live || asleep)) tools.push(button("", icon.stop, "", `Parar a transmissão de ${name}`, () => power(c, false)));
   else if (c.remote?.start) tools.push(button("", icon.power, busyWith ? "Ligando" : "Ligar", "", () => power(c, true)));
-  if (busyWith) tools.at(-1)?.setAttribute("disabled", "");
+  const ordered = tools.length;
+  if (c.live) {
+    if (hasSound(c)) {
+      const on = c.remote.sound, b = button(on ? "" : "off", on ? icon.mic : icon.micOff, "", `${on ? "Desligar" : "Ligar"} o som de ${name}`, () => sound(c.id, !on));
+      b.disabled = !on && !c.remote.canSound;
+      tools.push(b);
+    }
+    tools.push(button(c.chat ? "" : "off", c.chat ? icon.chat : icon.chatOff, "", `${c.chat ? "Desligar" : "Ligar"} o chat de ${name}`, () => act("chat", { id: c.id, on: !c.chat })));
+  }
+  if (busyWith) tools[ordered - 1]?.setAttribute("disabled", "");
   if (c.blocked) tools.push(button("", "", "Desbloquear", "", () => act("block", { id: c.id, on: false })));
   tools.push(button("", icon.more, "", `Mais opções de ${name}`, () => openMore(c.id)));
   t.tools.replaceChildren(...tools);
   return t;
+}
+
+/** App antigo não informa o som. */
+const hasSound = (c) => typeof c.remote?.sound === "boolean";
+
+async function sound(id, on) {
+  await act("sound", { id, on });
+  // Quem confirma a troca é o celular.
+  for (const ms of [500, 2000]) setTimeout(() => act("cameras"), ms);
 }
 
 async function power(c, on) {
@@ -268,6 +290,14 @@ function fillMore() {
     ["Cadastro", c.main ? "Seu celular original" : new Date(c.at).toLocaleDateString("pt-BR")],
   ];
   $("more-facts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", "", k), el("dd", "", v)]));
+  const canSound = hasSound(c) && (c.remote.sound || c.remote.canSound);
+  $("more-sound").checked = hasSound(c) && c.remote.sound;
+  $("more-sound").disabled = !canSound;
+  $("more-chat").checked = c.chat;
+  $("more-switch-text").textContent = canSound ? "Com o chat desligado, ninguém envia nem vê mensagens."
+    : !c.online ? "O som só pode ser trocado com o app aberto."
+    : !hasSound(c) ? "Para controlar o som, atualize o app deste celular."
+    : "O dono desligou o som e não autorizou o controle de longe.";
   const removable = !c.main && !c.online && !c.live;
   $("more-block").hidden = $("more-block-text").hidden = c.blocked;
   $("more-remove-text").textContent = c.blocked
@@ -282,6 +312,8 @@ async function choose(path, body) {
 }
 $("more-block").addEventListener("click", () => choose("block", { id: chosen, on: true }));
 $("more-remove").addEventListener("click", () => choose("remove", { id: chosen }));
+$("more-sound").addEventListener("change", (e) => sound(chosen, e.target.checked));
+$("more-chat").addEventListener("change", (e) => act("chat", { id: chosen, on: e.target.checked }));
 $("more-close").addEventListener("click", () => $("more").close());
 $("more").addEventListener("click", (e) => e.target === $("more") && $("more").close());
 

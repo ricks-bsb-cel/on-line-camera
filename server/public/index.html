@@ -93,7 +93,11 @@
       </button>
     </div>
 
-    <p id="camera" class="camera" hidden></p>
+    <div class="under">
+      <p id="camera" class="camera" hidden></p>
+      <span id="battery" class="battery" role="img" hidden><i><b id="battery-fill"></b></i><span id="battery-n"></span><svg id="battery-bolt" viewBox="0 0 10 14" aria-hidden="true"><path d="M6 0 0 8h4l-1 6 7-8H6z"/></svg></span>
+      <span id="silent" class="silent" hidden>Câmera sem som</span>
+    </div>
 
     <section class="chat" id="chat" aria-label="Conversa">
       <ol id="messages" aria-live="polite" tabindex="0" aria-label="Mensagens"></ol>
@@ -103,6 +107,7 @@
           <input id="text" maxlength="500" autocomplete="off" placeholder="Escreva algo" enterkeyhint="send">
           <button type="submit" aria-label="Enviar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-5 16-3.500-6.500z"/></svg></button>
         </form>
+        <p id="chat-off" class="chat-off" role="status" hidden>Chat desligado</p>
         <button id="heart" type="button" class="heart" aria-label="Mandar coração"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20S4 15 4 9a4 4 0 0 1 8-1.500A4 4 0 0 1 20 9c0 6-8 11-8 11z"/></svg></button>
         <div id="hearts" class="hearts" aria-hidden="true"></div>
       </div>
